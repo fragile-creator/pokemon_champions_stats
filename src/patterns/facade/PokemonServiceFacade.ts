@@ -59,8 +59,12 @@ export class PokemonServiceFacade {
     return this.firebaseManager.isConfigured();
   }
 
-  public async login(): Promise<void> {
-    await this.firebaseManager.loginWithGoogle();
+  public async register(id: string, password: string): Promise<void> {
+    await this.firebaseManager.registerWithId(id, password);
+  }
+
+  public async login(id: string, password: string): Promise<void> {
+    await this.firebaseManager.loginWithId(id, password);
   }
 
   public async logout(): Promise<void> {
