@@ -6,6 +6,7 @@ import type {
   SmogonPokemonRawEntry,
   StatEntry,
 } from '../../models/PokemonStat';
+import { KoreanTranslator } from './KoreanTranslator';
 
 const NATURE_KO_MAP: Record<string, string> = {
   Hardy: '노력',
@@ -41,15 +42,8 @@ export class PokemonDataAdapter {
     return Object.values(record).reduce((acc, v) => acc + Math.max(0, v), 0);
   }
 
-  private static formatLabel(rawKey: string): string {
-    if (!rawKey || rawKey === 'nothing') return '없음';
-    return rawKey
-      .replace(/([a-z])([A-Z])/g, '$1 $2')
-      .replace(/-/g, ' ')
-      .replace(/\b\w/g, (ch) => ch.toUpperCase());
-  }
-
-  private static toTopEntries(
+  private static toTranslatedTopEntries(
+    kind: 'move' | 'item' | 'ability',
     record: Record<string, number> | undefined,
     totalWeight: number,
     limit: number
@@ -60,7 +54,7 @@ export class PokemonDataAdapter {
       .sort((a, b) => b[1] - a[1])
       .slice(0, limit)
       .map(([key, weight]) => ({
-        name: this.formatLabel(key),
+        name: KoreanTranslator.translate(kind, key),
         rate: Number(Math.min(100, (weight / totalWeight) * 100).toFixed(1)),
       }));
   }
@@ -97,15 +91,14 @@ export class PokemonDataAdapter {
   ): StatEntry[] {
     if (!teammates || totalWeight <= 0) return [];
 
-    const positiveEntries = Object.entries(teammates)
+    return Object.entries(teammates)
       .filter(([, weight]) => weight > 0)
       .sort((a, b) => b[1] - a[1])
-      .slice(0, limit);
-
-    return positiveEntries.map(([mateName, weight]) => ({
-      name: mateName,
-      rate: Number(Math.min(100, (weight / totalWeight) * 100).toFixed(1)),
-    }));
+      .slice(0, limit)
+      .map(([mateName, weight]) => ({
+        name: mateName,
+        rate: Number(Math.min(100, (weight / totalWeight) * 100).toFixed(1)),
+      }));
   }
 
   private static extractBaseStats(pokeRaw: PokeApiRawResponse): PokemonBaseStats {
@@ -120,6 +113,29 @@ export class PokemonDataAdapter {
       spd: statMap.get('special-defense') ?? 0,
       spe: statMap.get('speed') ?? 0,
     };
+  }
+
+  // 메가진화 및 리전폼/로토무 폼 한글 접두·접미사 보정
+  private static formatKoreanFormName(
+    smogonName: string,
+    baseKoName: string
+  ): string {
+    const lower = smogonName.toLowerCase();
+    if (lower.endsWith('-mega-x')) return `메가${baseKoName} X`;
+    if (lower.endsWith('-mega-y')) return `메가${baseKoName} Y`;
+    if (lower.endsWith('-mega-z')) return `메가${baseKoName} Z`;
+    if (lower.endsWith('-mega')) return `메가${baseKoName}`;
+    if (lower.endsWith('-alola')) return `알로라 ${baseKoName}`;
+    if (lower.endsWith('-galar')) return `가라르 ${baseKoName}`;
+    if (lower.endsWith('-hisui')) return `히스이 ${baseKoName}`;
+    if (lower.endsWith('-paldea')) return `팔데아 ${baseKoName}`;
+    if (lower.endsWith('-wash')) return `워시 ${baseKoName}`;
+    if (lower.endsWith('-heat')) return `히트 ${baseKoName}`;
+    if (lower.endsWith('-mow')) return `커트 ${baseKoName}`;
+    if (lower.endsWith('-frost')) return `프로스트 ${baseKoName}`;
+    if (lower.endsWith('-fan')) return `스핀 ${baseKoName}`;
+    if (lower.endsWith('-therian')) return `${baseKoName} (영물폼)`;
+    return baseKoName;
   }
 
   public static toPokemonStat(params: {
@@ -140,7 +156,9 @@ export class PokemonDataAdapter {
       1;
 
     const koEntry = speciesRaw?.names.find((n) => n.language.name === 'ko');
-    const koreanName = koEntry ? koEntry.name : smogonName;
+    const koreanName = koEntry
+      ? this.formatKoreanFormName(smogonName, koEntry.name)
+      : smogonName;
 
     const spriteUrl =
       pokeRaw.sprites.other?.['official-artwork']?.front_default ??
@@ -167,9 +185,24 @@ export class PokemonDataAdapter {
       rawCount: battleRaw['Raw count'] ?? 0,
       seasonLabel,
       baseStats: this.extractBaseStats(pokeRaw),
-      topMoves: this.toTopEntries(battleRaw.Moves, totalWeight, 10),
-      topItems: this.toTopEntries(battleRaw.Items, totalWeight, 6),
-      topAbilities: this.toTopEntries(battleRaw.Abilities, totalWeight, 4),
+      topMoves: this.toTranslatedTopEntries(
+        'move',
+        battleRaw.Moves,
+        totalWeight,
+        10
+      ),
+      topItems: this.toTranslatedTopEntries(
+        'item',
+        battleRaw.Items,
+        totalWeight,
+        6
+      ),
+      topAbilities: this.toTranslatedTopEntries(
+        'ability',
+        battleRaw.Abilities,
+        totalWeight,
+        4
+      ),
       topNatures: this.extractTopNatures(battleRaw.Spreads, totalWeight, 6),
       topTeammates: this.extractTopTeammates(
         battleRaw.Teammates,
