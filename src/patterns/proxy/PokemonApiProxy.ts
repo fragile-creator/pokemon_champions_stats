@@ -4,12 +4,21 @@ import type {
   PokeApiSpeciesResponse,
   PokemonStat,
   SmogonChaosRawResponse,
+  SmogonPokemonRawEntry,
 } from '../../models/PokemonStat';
 import { KoreanTranslator } from '../adapter/KoreanTranslator';
 import { PokemonDataAdapter } from '../adapter/PokemonDataAdapter';
 
 export interface IPokemonDataService {
   getPokemonStats(rule: BattleRule): Promise<PokemonStat[]>;
+}
+
+interface FetchedPokemonBundle {
+  smogonName: string;
+  battleRaw: SmogonPokemonRawEntry;
+  pokeRaw: PokeApiRawResponse;
+  speciesRaw: PokeApiSpeciesResponse | null;
+  index: number;
 }
 
 const POKEAPI_SLUG_OVERRIDES: Record<string, string> = {
@@ -66,7 +75,6 @@ class RealPokemonDataService implements IPokemonDataService {
     return match ? Number(match[1]) : 0;
   }
 
-  // 포켓몬 챔피언스 Regulation M-C 파일만 최우선으로 탐색 (구세대/SV 유입 차단)
   private async discoverChampionsRegMCFile(
     rule: BattleRule
   ): Promise<{ url: string; seasonLabel: string }> {
@@ -81,7 +89,6 @@ class RealPokemonDataService implements IPokemonDataService {
       .reverse()
       .slice(0, 6);
 
-    // 1순위: 정확한 Champions Reg M-C / 2순위: 기타 최신 Champions 포맷
     const priorityPatterns =
       rule === 'single'
         ? [
@@ -98,7 +105,6 @@ class RealPokemonDataService implements IPokemonDataService {
             /^gen\d*champions.*(vgc|double).*-\d+\.json$/i,
           ];
 
-    // 월별 Chaos 파일 목록 캐싱
     const monthFiles: { month: string; files: string[] }[] = [];
     for (const month of months) {
       const chaosRes = await fetch(`/smogon-stats/${month}/chaos/`);
@@ -110,13 +116,11 @@ class RealPokemonDataService implements IPokemonDataService {
       monthFiles.push({ month, files });
     }
 
-    // 우선순위가 높은 패턴(Reg M-C)부터 최근 월 순으로 탐색
     for (const regex of priorityPatterns) {
       for (const { month, files } of monthFiles) {
         const matched = files.filter((file) => regex.test(file));
         if (matched.length === 0) continue;
 
-        // 1500 -> 1630 -> 0 -> 그 외 순으로 표본이 안정적인 레이팅 파일 선택
         const byRating = new Map<number, string>();
         matched.forEach((f) => byRating.set(this.extractRating(f), f));
 
@@ -148,7 +152,6 @@ class RealPokemonDataService implements IPokemonDataService {
       return (await firstRes.json()) as PokeApiRawResponse;
     }
 
-    // Champions 신규 메가진화 폼 등이 PokéAPI에 아직 없을 경우 기본 종 슬러그로 폴백
     const baseSlug = slug.split('-')[0];
     if (baseSlug && baseSlug !== slug) {
       const fallbackRes = await fetch(
@@ -177,7 +180,6 @@ class RealPokemonDataService implements IPokemonDataService {
       .sort((a, b) => b[1].usage - a[1].usage)
       .slice(0, TOP_LIMIT);
 
-    // 상위 20마리가 사용하는 기술/도구/특성 키를 모아 일괄 한글 번역 준비
     const moveKeys: string[] = [];
     const itemKeys: string[] = [];
     const abilityKeys: string[] = [];
@@ -209,7 +211,6 @@ class RealPokemonDataService implements IPokemonDataService {
       }
     }
 
-    // PokéAPI 포켓몬 정보 조회와 기술/도구/특성 한글 번역을 동시에 실행
     const [, pokeResults] = await Promise.all([
       KoreanTranslator.preload({
         moves: moveKeys,
@@ -217,31 +218,34 @@ class RealPokemonDataService implements IPokemonDataService {
         abilities: abilityKeys,
       }),
       Promise.all(
-        topEntries.map(async ([smogonName, battleRaw], index) => {
-          try {
-            const pokeRaw = await this.fetchPokeApiWithFallback(smogonName);
-            if (!pokeRaw) return null;
+        topEntries.map(
+          async (
+            [smogonName, battleRaw],
+            index
+          ): Promise<FetchedPokemonBundle | null> => {
+            try {
+              const pokeRaw = await this.fetchPokeApiWithFallback(smogonName);
+              if (!pokeRaw) return null;
 
-            let speciesRaw: PokeApiSpeciesResponse | null = null;
-            if (pokeRaw.species?.url) {
-              const spRes = await fetch(pokeRaw.species.url);
-              if (spRes.ok) {
-                speciesRaw = await spRes.json();
+              let speciesRaw: PokeApiSpeciesResponse | null = null;
+              if (pokeRaw.species?.url) {
+                const spRes = await fetch(pokeRaw.species.url);
+                if (spRes.ok) {
+                  speciesRaw = await spRes.json();
+                }
               }
-            }
 
-            return { smogonName, battleRaw, pokeRaw, speciesRaw, index };
-          } catch {
-            return null;
+              return { smogonName, battleRaw, pokeRaw, speciesRaw, index };
+            } catch {
+              return null;
+            }
           }
-        })
+        )
       ),
     ]);
 
     return pokeResults
-      .filter(
-        (item): item is NonNullable<typeof item> => item !== null
-      )
+      .filter((item): item is FetchedPokemonBundle => item !== null)
       .map(({ smogonName, battleRaw, pokeRaw, speciesRaw, index }) =>
         PokemonDataAdapter.toPokemonStat({
           smogonName,
@@ -255,7 +259,6 @@ class RealPokemonDataService implements IPokemonDataService {
   }
 }
 
-// Proxy: 대용량 통계 JSON 및 다중 PokéAPI 요청 결과를 5분간 캐싱
 export class PokemonApiProxy implements IPokemonDataService {
   private readonly realService: RealPokemonDataService;
   private readonly cache: Map<
