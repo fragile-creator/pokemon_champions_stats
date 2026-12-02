@@ -1,128 +1,192 @@
 import type {
   BattleRule,
-  ChampionsBattleRawResponse,
   PokeApiRawResponse,
+  PokeApiSpeciesResponse,
   PokemonStat,
+  SmogonChaosRawResponse,
 } from '../../models/PokemonStat';
 import { PokemonDataAdapter } from '../adapter/PokemonDataAdapter';
 
-// Subject 인터페이스: 실제 서비스와 프록시가 동일한 메서드를 제공하도록 강제
 export interface IPokemonDataService {
   getPokemonStats(rule: BattleRule): Promise<PokemonStat[]>;
 }
 
-// RealSubject: 실제로 외부 API(PokéAPI + 배틀 통계)를 호출하고 어댑터로 변환하는 클래스
+// Smogon 폼 이름 -> PokéAPI 슬러그 예외 매핑 테이블
+const POKEAPI_SLUG_OVERRIDES: Record<string, string> = {
+  urshifu: 'urshifu-single-strike',
+  'urshifu-rapid-strike': 'urshifu-rapid-strike',
+  'ogerpon-wellspring': 'ogerpon-wellspring-mask',
+  'ogerpon-hearthflame': 'ogerpon-hearthflame-mask',
+  'ogerpon-cornerstone': 'ogerpon-cornerstone-mask',
+  indeedee: 'indeedee-male',
+  'indeedee-f': 'indeedee-female',
+  basculegion: 'basculegion-male',
+  'basculegion-f': 'basculegion-female',
+  tornadus: 'tornadus-incarnate',
+  landorus: 'landorus-incarnate',
+  thundurus: 'thundurus-incarnate',
+  enamorus: 'enamorus-incarnate',
+  palafin: 'palafin-zero',
+  maushold: 'maushold-family-of-four',
+  tatsugiri: 'tatsugiri-curly',
+  mimikyu: 'mimikyu-disguised',
+  aegislash: 'aegislash-shield',
+  toxtricity: 'toxtricity-amped',
+  eiscue: 'eiscue-ice',
+  giratina: 'giratina-altered',
+  oinkologne: 'oinkologne-male',
+  'oinkologne-f': 'oinkologne-female',
+  dudunsparce: 'dudunsparce-two-segment',
+  squawkabilly: 'squawkabilly-green-plumage',
+  lycanroc: 'lycanroc-midday',
+  meowstic: 'meowstic-male',
+  'meowstic-f': 'meowstic-female',
+  shaymin: 'shaymin-land',
+  keldeo: 'keldeo-ordinary',
+  meloetta: 'meloetta-aria',
+  deoxys: 'deoxys-normal',
+  zygarde: 'zygarde-50',
+  morpeko: 'morpeko-full-belly',
+};
+
+const TOP_LIMIT = 20;
+
 class RealPokemonDataService implements IPokemonDataService {
-  // 배틀 통계 원본 데이터 (실시간 PokéAPI와 결합하여 사용)
-  private readonly rawBattleDatabase: ChampionsBattleRawResponse[] = [
-    // 싱글 배틀 통계
-    {
-      dex_id: 987, // 날개치는머리
-      ko_name: '날개치는머리',
-      rule: 'single',
-      rank_no: 1,
-      usage_pct: 38.4,
-      win_pct: 53.2,
-      moves: [['문포스', 96.1], ['섀도볼', 91.4], ['매지컬플레임', 64.2]],
-      items: [['부스트에너지', 68.5], ['구애안경', 21.0]],
-    },
-    {
-      dex_id: 149, // 망나뇽
-      ko_name: '망나뇽',
-      rule: 'single',
-      rank_no: 2,
-      usage_pct: 34.1,
-      win_pct: 52.8,
-      moves: [['신속', 94.0], ['지진', 82.3], ['용의춤', 71.5]],
-      items: [['구애머리띠', 45.2], ['속임수주사위', 33.8]],
-    },
-    {
-      dex_id: 887, // 드래펄트
-      ko_name: '드래펄트',
-      rule: 'single',
-      rank_no: 3,
-      usage_pct: 27.9,
-      win_pct: 50.9,
-      moves: [['드래곤애로', 88.7], ['유턴', 79.4], ['도깨비불', 52.1]],
-      items: [['기합의띠', 41.0], ['구애스카프', 35.6]],
-    },
-    {
-      dex_id: 1000, // 타부자고
-      ko_name: '타부자고',
-      rule: 'single',
-      rank_no: 4,
-      usage_pct: 24.5,
-      win_pct: 51.7,
-      moves: [['골드러시', 98.2], ['섀도볼', 95.0], ['나쁜음모', 68.9]],
-      items: [['구애스카프', 44.1], ['은밀망토', 29.4]],
-    },
-    // 더블 배틀 통계
-    {
-      dex_id: 727, // 어흥염
-      ko_name: '어흥염',
-      rule: 'double',
-      rank_no: 1,
-      usage_pct: 54.8,
-      win_pct: 54.6,
-      moves: [['속이다', 98.9], ['막말내뱉기', 91.2], ['플레어드라이브', 87.5]],
-      items: [['돌격조끼', 48.3], ['방진고글', 36.1]],
-    },
-    {
-      dex_id: 987, // 날개치는머리
-      ko_name: '날개치는머리',
-      rule: 'double',
-      rank_no: 2,
-      usage_pct: 46.2,
-      win_pct: 52.4,
-      moves: [['문포스', 97.4], ['매지컬샤인', 89.1], ['방어', 76.8]],
-      items: [['부스트에너지', 61.2], ['기합의띠', 28.9]],
-    },
-    {
-      dex_id: 812, // 고릴타
-      ko_name: '고릴타',
-      rule: 'double',
-      rank_no: 3,
-      usage_pct: 39.7,
-      win_pct: 53.1,
-      moves: [['그래스슬라이더', 95.6], ['속이다', 93.4], ['우드해머', 78.2]],
-      items: [['돌격조끼', 64.0], ['기적의씨', 24.5]],
-    },
-    {
-      dex_id: 149, // 망나뇽
-      ko_name: '망나뇽',
-      rule: 'double',
-      rank_no: 4,
-      usage_pct: 22.3,
-      win_pct: 51.2,
-      moves: [['신속', 96.5], ['분함의발구르기', 81.0], ['방어', 65.4]],
-      items: [['구애머리띠', 52.1], ['클리어참', 34.7]],
-    },
-  ];
+  private toPokeApiSlug(smogonName: string): string {
+    const normalized = smogonName
+      .toLowerCase()
+      .replace(/['’.]/g, '')
+      .replace(/\s+/g, '-');
+
+    if (POKEAPI_SLUG_OVERRIDES[normalized]) {
+      return POKEAPI_SLUG_OVERRIDES[normalized];
+    }
+    return normalized;
+  }
+
+  private extractRating(filename: string): number {
+    const match = filename.match(/-(\d+)\.json$/);
+    return match ? Number(match[1]) : 0;
+  }
+
+  // 최신 월간 폴더와 배틀 룰에 맞는 Chaos JSON 파일 경로를 자동 탐색
+  private async discoverLatestChaosFile(
+    rule: BattleRule
+  ): Promise<{ url: string; seasonLabel: string }> {
+    const rootRes = await fetch('/smogon-stats/');
+    if (!rootRes.ok) {
+      throw new Error('통계 서버 목록을 불러오지 못했습니다.');
+    }
+    const rootHtml = await rootRes.text();
+    const months = Array.from(rootHtml.matchAll(/href="(\d{4}-\d{2})\/"/g))
+      .map((m) => m[1])
+      .sort()
+      .reverse();
+
+    const patterns =
+      rule === 'single'
+        ? [
+            /champions.*single/i,
+            /^gen\d+bss[a-z0-9]*-\d+\.json$/i,
+            /^gen\d+ou-\d+\.json$/i,
+          ]
+        : [
+            /champions.*double/i,
+            /^gen\d+vgc\d+[a-z0-9]*-\d+\.json$/i,
+            /^gen\d+doublesou-\d+\.json$/i,
+          ];
+
+    for (const month of months.slice(0, 3)) {
+      const chaosRes = await fetch(`/smogon-stats/${month}/chaos/`);
+      if (!chaosRes.ok) continue;
+      const chaosHtml = await chaosRes.text();
+      const jsonFiles = Array.from(chaosHtml.matchAll(/href="([^"]+\.json)"/g)).map(
+        (m) => m[1]
+      );
+
+      for (const regex of patterns) {
+        const matched = jsonFiles.filter((file) => regex.test(file));
+        if (matched.length === 0) continue;
+
+        // 표본이 충분하면서 상위권 데이터인 1630/1500 등급 우선 선택
+        const sorted = matched.sort(
+          (a, b) => this.extractRating(b) - this.extractRating(a)
+        );
+        const preferred =
+          sorted.find((f) => this.extractRating(f) <= 1630) ?? sorted[0];
+
+        const formatName = preferred.replace(/\.json$/, '');
+        return {
+          url: `/smogon-stats/${month}/chaos/${preferred}`,
+          seasonLabel: `${month} · ${formatName}`,
+        };
+      }
+    }
+
+    throw new Error('해당 배틀 룰의 최신 통계 파일을 찾지 못했습니다.');
+  }
 
   public async getPokemonStats(rule: BattleRule): Promise<PokemonStat[]> {
-    console.log(`[RealService] 외부 API 호출 실행 (룰: ${rule})`);
-    const filtered = this.rawBattleDatabase.filter((item) => item.rule === rule);
+    const { url, seasonLabel } = await this.discoverLatestChaosFile(rule);
+    console.log(`[RealService] 최신 실측 통계 API 호출: ${url}`);
 
-    // 실제 PokéAPI에서 실시간 도감/이미지 데이터를 병렬로 받아와 Adapter로 결합
-    const results = await Promise.all(
-      filtered.map(async (battleRaw) => {
-        const response = await fetch(
-          `https://pokeapi.co/api/v2/pokemon/${battleRaw.dex_id}`
-        );
-        const pokeRaw: PokeApiRawResponse = await response.json();
-        return PokemonDataAdapter.toPokemonStat(pokeRaw, battleRaw);
+    const chaosRes = await fetch(url);
+    if (!chaosRes.ok) {
+      throw new Error(`통계 JSON 로드 실패 (${chaosRes.status})`);
+    }
+    const chaosJson: SmogonChaosRawResponse = await chaosRes.json();
+
+    // 사용률 상위 TOP_LIMIT 마리 추출
+    const topEntries = Object.entries(chaosJson.data)
+      .filter(([, entry]) => entry.usage > 0)
+      .sort((a, b) => b[1].usage - a[1].usage)
+      .slice(0, TOP_LIMIT);
+
+    // 각 포켓몬의 PokéAPI 상세 정보 + 한글명을 병렬로 조회 (개별 실패 시 안전하게 건너뜀)
+    const settled = await Promise.all(
+      topEntries.map(async ([smogonName, battleRaw], index) => {
+        try {
+          const slug = this.toPokeApiSlug(smogonName);
+          const pokeRes = await fetch(
+            `https://pokeapi.co/api/v2/pokemon/${slug}`
+          );
+          if (!pokeRes.ok) return null;
+          const pokeRaw: PokeApiRawResponse = await pokeRes.json();
+
+          let speciesRaw: PokeApiSpeciesResponse | null = null;
+          if (pokeRaw.species?.url) {
+            const spRes = await fetch(pokeRaw.species.url);
+            if (spRes.ok) {
+              speciesRaw = await spRes.json();
+            }
+          }
+
+          return PokemonDataAdapter.toPokemonStat({
+            smogonName,
+            rank: index + 1,
+            seasonLabel,
+            battleRaw,
+            pokeRaw,
+            speciesRaw,
+          });
+        } catch {
+          return null;
+        }
       })
     );
 
-    return results;
+    return settled.filter((item): item is PokemonStat => item !== null);
   }
 }
 
-// Proxy: 캐싱(Caching)을 담당하여 불필요한 외부 API 중복 호출을 차단하는 대리자 클래스
+// Proxy: 대용량 통계 JSON 및 다중 PokéAPI 요청 결과를 5분간 캐싱
 export class PokemonApiProxy implements IPokemonDataService {
-  private realService: RealPokemonDataService;
-  private cache: Map<BattleRule, { data: PokemonStat[]; timestamp: number }>;
-  private readonly CACHE_TTL_MS = 5 * 60 * 1000; // 캐시 유효시간: 5분
+  private readonly realService: RealPokemonDataService;
+  private readonly cache: Map<
+    BattleRule,
+    { data: PokemonStat[]; timestamp: number }
+  >;
+  private readonly CACHE_TTL_MS = 5 * 60 * 1000;
 
   constructor() {
     this.realService = new RealPokemonDataService();
@@ -133,14 +197,12 @@ export class PokemonApiProxy implements IPokemonDataService {
     const cached = this.cache.get(rule);
     const now = Date.now();
 
-    // 유효한 캐시가 있으면 외부 API를 호출하지 않고 즉시 반환
     if (cached && now - cached.timestamp < this.CACHE_TTL_MS) {
-      console.log(`[Proxy] 캐시 적중(Cache Hit)! API 호출 생략 (룰: ${rule})`);
+      console.log(`[Proxy] 캐시 적중(Cache Hit)! API 재호출 생략 (룰: ${rule})`);
       return cached.data;
     }
 
-    // 캐시가 없거나 만료된 경우에만 실제 서비스에 위임 후 결과 저장
-    console.log(`[Proxy] 캐시 없음(Cache Miss). 실제 서비스에 요청 위임`);
+    console.log(`[Proxy] 캐시 없음(Cache Miss). 최신 실측 통계 요청 위임`);
     const freshData = await this.realService.getPokemonStats(rule);
     this.cache.set(rule, { data: freshData, timestamp: now });
     return freshData;
