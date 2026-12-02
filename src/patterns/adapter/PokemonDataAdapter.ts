@@ -1,31 +1,181 @@
 import type {
-  ChampionsBattleRawResponse,
   PokeApiRawResponse,
+  PokeApiSpeciesResponse,
+  PokemonBaseStats,
   PokemonStat,
+  SmogonPokemonRawEntry,
+  StatEntry,
 } from '../../models/PokemonStat';
 
+const NATURE_KO_MAP: Record<string, string> = {
+  Hardy: '노력',
+  Lonely: '외로움',
+  Brave: '용감',
+  Adamant: '고집',
+  Naughty: '개구쟁이',
+  Bold: '대담',
+  Docile: '온순',
+  Relaxed: '무사태평',
+  Impish: '장난꾸러기',
+  Lax: '촐랑',
+  Timid: '겁쟁이',
+  Hasty: '성급',
+  Serious: '성실',
+  Jolly: '명랑',
+  Naive: '천진난만',
+  Modest: '조심',
+  Mild: '의젓',
+  Quiet: '냉정',
+  Bashful: '수줍음',
+  Rash: '덜렁',
+  Calm: '차분',
+  Gentle: '얌전',
+  Sassy: '건방',
+  Careful: '신중',
+  Quirky: '변덕',
+};
+
 export class PokemonDataAdapter {
-  /**
-   * 서로 다른 두 외부 API의 원본 데이터를 통합 모델(PokemonStat)로 변환
-   */
-  public static toPokemonStat(
-    pokeRaw: PokeApiRawResponse,
-    battleRaw: ChampionsBattleRawResponse
-  ): PokemonStat {
+  private static sumWeights(record?: Record<string, number>): number {
+    if (!record) return 0;
+    return Object.values(record).reduce((acc, v) => acc + Math.max(0, v), 0);
+  }
+
+  private static formatLabel(rawKey: string): string {
+    if (!rawKey || rawKey === 'nothing') return '없음';
+    return rawKey
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .replace(/-/g, ' ')
+      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+  }
+
+  private static toTopEntries(
+    record: Record<string, number> | undefined,
+    totalWeight: number,
+    limit: number
+  ): StatEntry[] {
+    if (!record || totalWeight <= 0) return [];
+    return Object.entries(record)
+      .filter(([, weight]) => weight > 0)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, limit)
+      .map(([key, weight]) => ({
+        name: this.formatLabel(key),
+        rate: Number(Math.min(100, (weight / totalWeight) * 100).toFixed(1)),
+      }));
+  }
+
+  private static extractTopNatures(
+    spreads: Record<string, number> | undefined,
+    totalWeight: number,
+    limit: number
+  ): StatEntry[] {
+    if (!spreads || totalWeight <= 0) return [];
+
+    const natureTotals = new Map<string, number>();
+    for (const [spreadKey, weight] of Object.entries(spreads)) {
+      if (weight <= 0) continue;
+      const natureName = spreadKey.split(':')[0] || 'Other';
+      natureTotals.set(natureName, (natureTotals.get(natureName) ?? 0) + weight);
+    }
+
+    return Array.from(natureTotals.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, limit)
+      .map(([nature, weight]) => ({
+        name: NATURE_KO_MAP[nature]
+          ? `${NATURE_KO_MAP[nature]} (${nature})`
+          : nature,
+        rate: Number(Math.min(100, (weight / totalWeight) * 100).toFixed(1)),
+      }));
+  }
+
+  private static extractTopTeammates(
+    teammates: Record<string, number> | undefined,
+    totalWeight: number,
+    limit: number
+  ): StatEntry[] {
+    if (!teammates || totalWeight <= 0) return [];
+
+    const positiveEntries = Object.entries(teammates)
+      .filter(([, weight]) => weight > 0)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, limit);
+
+    return positiveEntries.map(([mateName, weight]) => ({
+      name: mateName,
+      rate: Number(Math.min(100, (weight / totalWeight) * 100).toFixed(1)),
+    }));
+  }
+
+  private static extractBaseStats(pokeRaw: PokeApiRawResponse): PokemonBaseStats {
+    const statMap = new Map<string, number>();
+    pokeRaw.stats.forEach((s) => statMap.set(s.stat.name, s.base_stat));
+
+    return {
+      hp: statMap.get('hp') ?? 0,
+      atk: statMap.get('attack') ?? 0,
+      def: statMap.get('defense') ?? 0,
+      spa: statMap.get('special-attack') ?? 0,
+      spd: statMap.get('special-defense') ?? 0,
+      spe: statMap.get('speed') ?? 0,
+    };
+  }
+
+  public static toPokemonStat(params: {
+    smogonName: string;
+    rank: number;
+    seasonLabel: string;
+    battleRaw: SmogonPokemonRawEntry;
+    pokeRaw: PokeApiRawResponse;
+    speciesRaw: PokeApiSpeciesResponse | null;
+  }): PokemonStat {
+    const { smogonName, rank, seasonLabel, battleRaw, pokeRaw, speciesRaw } =
+      params;
+
+    const totalWeight =
+      this.sumWeights(battleRaw.Abilities) ||
+      this.sumWeights(battleRaw.Items) ||
+      battleRaw['Raw count'] ||
+      1;
+
+    const koEntry = speciesRaw?.names.find((n) => n.language.name === 'ko');
+    const koreanName = koEntry ? koEntry.name : smogonName;
+
+    const spriteUrl =
+      pokeRaw.sprites.other?.['official-artwork']?.front_default ??
+      pokeRaw.sprites.front_default ??
+      '';
+
+    const vc = battleRaw['Viability Ceiling'];
+    const gxeRate =
+      vc && vc.length >= 3 && vc[2] > 0
+        ? vc[2]
+        : vc && vc.length >= 2 && vc[1] > 0
+          ? vc[1]
+          : 50.0;
+
     return {
       id: pokeRaw.id,
-      name: pokeRaw.name,
-      koreanName: battleRaw.ko_name,
-      // 중첩된 types 배열에서 타입 이름 문자열만 깔끔하게 추출
+      name: smogonName,
+      koreanName,
       types: pokeRaw.types.map((t) => t.type.name),
-      // 깊숙이 숨어 있는 공식 일러스트 URL 추출
-      spriteUrl: pokeRaw.sprites.other['official-artwork'].front_default,
-      rank: battleRaw.rank_no,
-      usageRate: battleRaw.usage_pct,
-      winRate: battleRaw.win_pct,
-      // [기술명, 채용률] 튜플 배열을 객체 배열로 변환
-      topMoves: battleRaw.moves.map(([name, rate]) => ({ name, rate })),
-      topItems: battleRaw.items.map(([name, rate]) => ({ name, rate })),
+      spriteUrl,
+      rank,
+      usageRate: Number((battleRaw.usage * 100).toFixed(2)),
+      winRate: Number(gxeRate.toFixed(1)),
+      rawCount: battleRaw['Raw count'] ?? 0,
+      seasonLabel,
+      baseStats: this.extractBaseStats(pokeRaw),
+      topMoves: this.toTopEntries(battleRaw.Moves, totalWeight, 10),
+      topItems: this.toTopEntries(battleRaw.Items, totalWeight, 6),
+      topAbilities: this.toTopEntries(battleRaw.Abilities, totalWeight, 4),
+      topNatures: this.extractTopNatures(battleRaw.Spreads, totalWeight, 6),
+      topTeammates: this.extractTopTeammates(
+        battleRaw.Teammates,
+        totalWeight,
+        6
+      ),
     };
   }
 }
