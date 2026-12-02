@@ -5,13 +5,13 @@ import type {
   PokemonStat,
   SmogonChaosRawResponse,
 } from '../../models/PokemonStat';
+import { KoreanTranslator } from '../adapter/KoreanTranslator';
 import { PokemonDataAdapter } from '../adapter/PokemonDataAdapter';
 
 export interface IPokemonDataService {
   getPokemonStats(rule: BattleRule): Promise<PokemonStat[]>;
 }
 
-// Smogon 폼 이름 -> PokéAPI 슬러그 예외 매핑 테이블
 const POKEAPI_SLUG_OVERRIDES: Record<string, string> = {
   urshifu: 'urshifu-single-strike',
   'urshifu-rapid-strike': 'urshifu-rapid-strike',
@@ -58,10 +58,7 @@ class RealPokemonDataService implements IPokemonDataService {
       .replace(/['’.]/g, '')
       .replace(/\s+/g, '-');
 
-    if (POKEAPI_SLUG_OVERRIDES[normalized]) {
-      return POKEAPI_SLUG_OVERRIDES[normalized];
-    }
-    return normalized;
+    return POKEAPI_SLUG_OVERRIDES[normalized] ?? normalized;
   }
 
   private extractRating(filename: string): number {
@@ -69,8 +66,8 @@ class RealPokemonDataService implements IPokemonDataService {
     return match ? Number(match[1]) : 0;
   }
 
-  // 최신 월간 폴더와 배틀 룰에 맞는 Chaos JSON 파일 경로를 자동 탐색
-  private async discoverLatestChaosFile(
+  // 포켓몬 챔피언스 Regulation M-C 파일만 최우선으로 탐색 (구세대/SV 유입 차단)
+  private async discoverChampionsRegMCFile(
     rule: BattleRule
   ): Promise<{ url: string; seasonLabel: string }> {
     const rootRes = await fetch('/smogon-stats/');
@@ -81,54 +78,93 @@ class RealPokemonDataService implements IPokemonDataService {
     const months = Array.from(rootHtml.matchAll(/href="(\d{4}-\d{2})\/"/g))
       .map((m) => m[1])
       .sort()
-      .reverse();
+      .reverse()
+      .slice(0, 6);
 
-    const patterns =
+    // 1순위: 정확한 Champions Reg M-C / 2순위: 기타 최신 Champions 포맷
+    const priorityPatterns =
       rule === 'single'
         ? [
-            /champions.*single/i,
-            /^gen\d+bss[a-z0-9]*-\d+\.json$/i,
-            /^gen\d+ou-\d+\.json$/i,
+            /^gen\d*champions.*bss.*regmc(?!bo3).*-\d+\.json$/i,
+            /^gen\d*champions.*bss.*regmc.*-\d+\.json$/i,
+            /^gen\d*champions.*(single|ou).*regmc.*-\d+\.json$/i,
+            /^gen\d*champions.*bss.*-\d+\.json$/i,
+            /^gen\d*champions.*ou.*-\d+\.json$/i,
           ]
         : [
-            /champions.*double/i,
-            /^gen\d+vgc\d+[a-z0-9]*-\d+\.json$/i,
-            /^gen\d+doublesou-\d+\.json$/i,
+            /^gen\d*champions.*vgc.*regmc(?!bo3).*-\d+\.json$/i,
+            /^gen\d*champions.*vgc.*regmc.*-\d+\.json$/i,
+            /^gen\d*champions.*double.*regmc.*-\d+\.json$/i,
+            /^gen\d*champions.*(vgc|double).*-\d+\.json$/i,
           ];
 
-    for (const month of months.slice(0, 3)) {
+    // 월별 Chaos 파일 목록 캐싱
+    const monthFiles: { month: string; files: string[] }[] = [];
+    for (const month of months) {
       const chaosRes = await fetch(`/smogon-stats/${month}/chaos/`);
       if (!chaosRes.ok) continue;
       const chaosHtml = await chaosRes.text();
-      const jsonFiles = Array.from(chaosHtml.matchAll(/href="([^"]+\.json)"/g)).map(
+      const files = Array.from(chaosHtml.matchAll(/href="([^"]+\.json)"/g)).map(
         (m) => m[1]
       );
+      monthFiles.push({ month, files });
+    }
 
-      for (const regex of patterns) {
-        const matched = jsonFiles.filter((file) => regex.test(file));
+    // 우선순위가 높은 패턴(Reg M-C)부터 최근 월 순으로 탐색
+    for (const regex of priorityPatterns) {
+      for (const { month, files } of monthFiles) {
+        const matched = files.filter((file) => regex.test(file));
         if (matched.length === 0) continue;
 
-        // 표본이 충분하면서 상위권 데이터인 1630/1500 등급 우선 선택
-        const sorted = matched.sort(
-          (a, b) => this.extractRating(b) - this.extractRating(a)
-        );
+        // 1500 -> 1630 -> 0 -> 그 외 순으로 표본이 안정적인 레이팅 파일 선택
+        const byRating = new Map<number, string>();
+        matched.forEach((f) => byRating.set(this.extractRating(f), f));
+
         const preferred =
-          sorted.find((f) => this.extractRating(f) <= 1630) ?? sorted[0];
+          byRating.get(1500) ??
+          byRating.get(1630) ??
+          byRating.get(0) ??
+          matched[0];
 
         const formatName = preferred.replace(/\.json$/, '');
         return {
           url: `/smogon-stats/${month}/chaos/${preferred}`,
-          seasonLabel: `${month} · ${formatName}`,
+          seasonLabel: `Pokémon Champions · ${month} (${formatName})`,
         };
       }
     }
 
-    throw new Error('해당 배틀 룰의 최신 통계 파일을 찾지 못했습니다.');
+    throw new Error(
+      `Pokémon Champions Regulation M-C (${rule === 'single' ? '싱글' : '더블'}) 통계 파일을 찾지 못했습니다.`
+    );
+  }
+
+  private async fetchPokeApiWithFallback(
+    smogonName: string
+  ): Promise<PokeApiRawResponse | null> {
+    const slug = this.toPokeApiSlug(smogonName);
+    const firstRes = await fetch(`https://pokeapi.co/api/v2/pokemon/${slug}`);
+    if (firstRes.ok) {
+      return (await firstRes.json()) as PokeApiRawResponse;
+    }
+
+    // Champions 신규 메가진화 폼 등이 PokéAPI에 아직 없을 경우 기본 종 슬러그로 폴백
+    const baseSlug = slug.split('-')[0];
+    if (baseSlug && baseSlug !== slug) {
+      const fallbackRes = await fetch(
+        `https://pokeapi.co/api/v2/pokemon/${baseSlug}`
+      );
+      if (fallbackRes.ok) {
+        return (await fallbackRes.json()) as PokeApiRawResponse;
+      }
+    }
+
+    return null;
   }
 
   public async getPokemonStats(rule: BattleRule): Promise<PokemonStat[]> {
-    const { url, seasonLabel } = await this.discoverLatestChaosFile(rule);
-    console.log(`[RealService] 최신 실측 통계 API 호출: ${url}`);
+    const { url, seasonLabel } = await this.discoverChampionsRegMCFile(rule);
+    console.log(`[RealService] Champions Reg M-C API 호출: ${url}`);
 
     const chaosRes = await fetch(url);
     if (!chaosRes.ok) {
@@ -136,46 +172,86 @@ class RealPokemonDataService implements IPokemonDataService {
     }
     const chaosJson: SmogonChaosRawResponse = await chaosRes.json();
 
-    // 사용률 상위 TOP_LIMIT 마리 추출
     const topEntries = Object.entries(chaosJson.data)
       .filter(([, entry]) => entry.usage > 0)
       .sort((a, b) => b[1].usage - a[1].usage)
       .slice(0, TOP_LIMIT);
 
-    // 각 포켓몬의 PokéAPI 상세 정보 + 한글명을 병렬로 조회 (개별 실패 시 안전하게 건너뜀)
-    const settled = await Promise.all(
-      topEntries.map(async ([smogonName, battleRaw], index) => {
-        try {
-          const slug = this.toPokeApiSlug(smogonName);
-          const pokeRes = await fetch(
-            `https://pokeapi.co/api/v2/pokemon/${slug}`
-          );
-          if (!pokeRes.ok) return null;
-          const pokeRaw: PokeApiRawResponse = await pokeRes.json();
+    // 상위 20마리가 사용하는 기술/도구/특성 키를 모아 일괄 한글 번역 준비
+    const moveKeys: string[] = [];
+    const itemKeys: string[] = [];
+    const abilityKeys: string[] = [];
 
-          let speciesRaw: PokeApiSpeciesResponse | null = null;
-          if (pokeRaw.species?.url) {
-            const spRes = await fetch(pokeRaw.species.url);
-            if (spRes.ok) {
-              speciesRaw = await spRes.json();
+    for (const [, entry] of topEntries) {
+      if (entry.Moves) {
+        moveKeys.push(
+          ...Object.entries(entry.Moves)
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 10)
+            .map(([k]) => k)
+        );
+      }
+      if (entry.Items) {
+        itemKeys.push(
+          ...Object.entries(entry.Items)
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 6)
+            .map(([k]) => k)
+        );
+      }
+      if (entry.Abilities) {
+        abilityKeys.push(
+          ...Object.entries(entry.Abilities)
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 4)
+            .map(([k]) => k)
+        );
+      }
+    }
+
+    // PokéAPI 포켓몬 정보 조회와 기술/도구/특성 한글 번역을 동시에 실행
+    const [, pokeResults] = await Promise.all([
+      KoreanTranslator.preload({
+        moves: moveKeys,
+        items: itemKeys,
+        abilities: abilityKeys,
+      }),
+      Promise.all(
+        topEntries.map(async ([smogonName, battleRaw], index) => {
+          try {
+            const pokeRaw = await this.fetchPokeApiWithFallback(smogonName);
+            if (!pokeRaw) return null;
+
+            let speciesRaw: PokeApiSpeciesResponse | null = null;
+            if (pokeRaw.species?.url) {
+              const spRes = await fetch(pokeRaw.species.url);
+              if (spRes.ok) {
+                speciesRaw = await spRes.json();
+              }
             }
+
+            return { smogonName, battleRaw, pokeRaw, speciesRaw, index };
+          } catch {
+            return null;
           }
+        })
+      ),
+    ]);
 
-          return PokemonDataAdapter.toPokemonStat({
-            smogonName,
-            rank: index + 1,
-            seasonLabel,
-            battleRaw,
-            pokeRaw,
-            speciesRaw,
-          });
-        } catch {
-          return null;
-        }
-      })
-    );
-
-    return settled.filter((item): item is PokemonStat => item !== null);
+    return pokeResults
+      .filter(
+        (item): item is NonNullable<typeof item> => item !== null
+      )
+      .map(({ smogonName, battleRaw, pokeRaw, speciesRaw, index }) =>
+        PokemonDataAdapter.toPokemonStat({
+          smogonName,
+          rank: index + 1,
+          seasonLabel,
+          battleRaw,
+          pokeRaw,
+          speciesRaw,
+        })
+      );
   }
 }
 
@@ -202,7 +278,7 @@ export class PokemonApiProxy implements IPokemonDataService {
       return cached.data;
     }
 
-    console.log(`[Proxy] 캐시 없음(Cache Miss). 최신 실측 통계 요청 위임`);
+    console.log(`[Proxy] 캐시 없음(Cache Miss). Champions Reg M-C 요청 위임`);
     const freshData = await this.realService.getPokemonStats(rule);
     this.cache.set(rule, { data: freshData, timestamp: now });
     return freshData;
