@@ -1,9 +1,9 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app';
 import {
+  createUserWithEmailAndPassword,
   getAuth,
-  GoogleAuthProvider,
   onAuthStateChanged,
-  signInWithPopup,
+  signInWithEmailAndPassword,
   signOut,
   type Auth,
   type Unsubscribe,
@@ -16,12 +16,8 @@ export class FirebaseManager {
 
   private app: FirebaseApp | null = null;
   private auth: Auth | null = null;
-  private readonly provider: GoogleAuthProvider;
 
-  // 외부에서 new FirebaseManager() 호출을 막기 위해 private 지정
   private constructor() {
-    this.provider = new GoogleAuthProvider();
-
     const firebaseConfig = {
       apiKey: import.meta.env.VITE_FIREBASE_API_KEY || '',
       authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '',
@@ -31,7 +27,6 @@ export class FirebaseManager {
       appId: import.meta.env.VITE_FIREBASE_APP_ID || '',
     };
 
-    // .env에 Firebase 키가 설정된 경우에만 초기화 실행
     if (firebaseConfig.apiKey) {
       this.app = initializeApp(firebaseConfig);
       this.auth = getAuth(this.app);
@@ -53,13 +48,64 @@ export class FirebaseManager {
     return this.app;
   }
 
-  public async loginWithGoogle(): Promise<User | null> {
-    if (!this.auth) {
-      alert('Firebase 환경변수(.env)가 아직 설정되지 않았습니다.');
-      return null;
+  // 일반 아이디 입력 시 Firebase 규격에 맞게 내부 가상 도메인 부착
+  private toAuthEmail(rawId: string): string {
+    const trimmed = rawId.trim();
+    return trimmed.includes('@') ? trimmed : `${trimmed}@pochamp.local`;
+  }
+
+  private formatAuthError(error: unknown): string {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code: unknown }).code)
+        : '';
+
+    switch (code) {
+      case 'auth/email-already-in-use':
+        return '이미 사용 중인 아이디입니다.';
+      case 'auth/weak-password':
+        return '비밀번호는 최소 6자 이상이어야 합니다.';
+      case 'auth/invalid-email':
+        return '아이디는 영문, 숫자, 밑줄(_) 조합으로 입력해 주세요.';
+      case 'auth/invalid-credential':
+      case 'auth/user-not-found':
+      case 'auth/wrong-password':
+        return '아이디 또는 비밀번호가 일치하지 않습니다.';
+      default:
+        return '인증 처리 중 오류가 발생했습니다. 입력 내용을 확인해 주세요.';
     }
-    const result = await signInWithPopup(this.auth, this.provider);
-    return result.user;
+  }
+
+  public async registerWithId(id: string, password: string): Promise<User> {
+    if (!this.auth) {
+      throw new Error('Firebase 환경변수(.env)가 아직 설정되지 않았습니다.');
+    }
+    try {
+      const credential = await createUserWithEmailAndPassword(
+        this.auth,
+        this.toAuthEmail(id),
+        password
+      );
+      return credential.user;
+    } catch (error) {
+      throw new Error(this.formatAuthError(error));
+    }
+  }
+
+  public async loginWithId(id: string, password: string): Promise<User> {
+    if (!this.auth) {
+      throw new Error('Firebase 환경변수(.env)가 아직 설정되지 않았습니다.');
+    }
+    try {
+      const credential = await signInWithEmailAndPassword(
+        this.auth,
+        this.toAuthEmail(id),
+        password
+      );
+      return credential.user;
+    } catch (error) {
+      throw new Error(this.formatAuthError(error));
+    }
   }
 
   public async logout(): Promise<void> {
