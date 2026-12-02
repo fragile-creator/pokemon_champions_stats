@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   BarChart3,
   Layers,
@@ -7,6 +7,7 @@ import {
   Search,
   Star,
   Swords,
+  UserPlus,
 } from 'lucide-react';
 import type { BattleRule, PokemonStat } from './models/PokemonStat';
 import { getBattleRuleUIFactory } from './patterns/abstract-factory/BattleRuleUIFactory';
@@ -15,13 +16,12 @@ import {
   type SortType,
 } from './patterns/facade/PokemonServiceFacade';
 import {
-  StatChartCreator,
+  type StatChartCreator,
   UsageChartCreator,
   WinRateChartCreator,
 } from './patterns/factory-method/StatChartFactory';
 import type { AppState } from './patterns/observer/AppStateSubject';
 
-// 포켓몬 타입별 배지 색상 및 한글명 매핑
 const TYPE_STYLE: Record<string, { label: string; bg: string }> = {
   fire: { label: '불꽃', bg: '#ef4444' },
   water: { label: '물', bg: '#3b82f6' },
@@ -50,6 +50,11 @@ function App() {
   const [searchTerm, setSearchTerm] = useState('');
   const [onlyFavorites, setOnlyFavorites] = useState(false);
 
+  // 자체 아이디/비밀번호 입력 상태
+  const [userId, setUserId] = useState('');
+  const [password, setPassword] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+
   const [stats, setStats] = useState<PokemonStat[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -66,7 +71,7 @@ function App() {
     return unsubscribe;
   }, []);
 
-  // [Facade -> Proxy -> Adapter] 배틀 룰 변경 시 포켓몬 통계 조회 (캐싱 적용)
+  // [Facade -> Proxy -> Adapter] 배틀 룰 변경 시 포켓몬 통계 조회
   useEffect(() => {
     let cancelled = false;
 
@@ -99,7 +104,7 @@ function App() {
     };
   }, [rule]);
 
-  // [Abstract Factory] 현재 배틀 룰에 맞는 UI 제품군(배너 + 순위 배지) 생성
+  // [Abstract Factory] 현재 배틀 룰에 맞는 UI 제품군 생성
   const ruleUIFactory = useMemo(() => getBattleRuleUIFactory(rule), [rule]);
   const ruleBanner = useMemo(() => ruleUIFactory.createBanner(), [ruleUIFactory]);
   const rankBadge = useMemo(
@@ -132,11 +137,41 @@ function App() {
     return pokemonFacade.sortPokemonStats(filtered, sortType);
   }, [stats, sortType, searchTerm, onlyFavorites, appState.favoriteIds]);
 
-  const isFirebaseReady = pokemonFacade.isFirebaseConfigured();
+  const handleAuthSubmit = async (
+    e: FormEvent,
+    mode: 'login' | 'register'
+  ) => {
+    e.preventDefault();
+    if (!userId.trim() || !password.trim()) {
+      alert('아이디와 비밀번호를 모두 입력해 주세요.');
+      return;
+    }
+
+    setAuthBusy(true);
+    try {
+      if (mode === 'register') {
+        await pokemonFacade.register(userId, password);
+        alert(`'${userId.trim()}' 계정 생성 및 로그인이 완료되었습니다.`);
+      } else {
+        await pokemonFacade.login(userId, password);
+      }
+      setUserId('');
+      setPassword('');
+    } catch (err) {
+      alert(err instanceof Error ? err.message : '인증에 실패했습니다.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  // 내부 가상 도메인(@pochamp.local)을 제거한 깔끔한 아이디 표시
+  const displayUserId = appState.user?.email
+    ? appState.user.email.replace('@pochamp.local', '')
+    : '';
 
   return (
     <div className="dashboard-container">
-      {/* 상단 헤더 & Firebase 로그인 영역 */}
+      {/* 상단 헤더 & 자체 아이디/비밀번호 로그인 영역 */}
       <header className="top-header">
         <h1 className="brand-title">
           <Swords size={24} color="#4f46e5" />
@@ -147,14 +182,7 @@ function App() {
           {appState.user ? (
             <>
               <div className="user-chip">
-                {appState.user.photoURL && (
-                  <img
-                    className="user-avatar"
-                    src={appState.user.photoURL}
-                    alt="프로필"
-                  />
-                )}
-                <span>{appState.user.displayName ?? appState.user.email}</span>
+                <span>트레이너: {displayUserId}</span>
               </div>
               <button
                 className="btn"
@@ -164,23 +192,47 @@ function App() {
               </button>
             </>
           ) : (
-            <button
-              className="btn btn-primary"
-              onClick={() => pokemonFacade.login()}
-              title={
-                isFirebaseReady
-                  ? 'Google 계정으로 로그인'
-                  : 'Firebase .env 설정이 필요합니다'
-              }
+            <form
+              className="auth-form"
+              onSubmit={(e) => handleAuthSubmit(e, 'login')}
             >
-              <LogIn size={16} />
-              {isFirebaseReady ? 'Google 로그인' : 'Google 로그인 (설정 전)'}
-            </button>
+              <input
+                type="text"
+                className="auth-input"
+                placeholder="아이디 입력"
+                value={userId}
+                onChange={(e) => setUserId(e.target.value)}
+                disabled={authBusy}
+              />
+              <input
+                type="password"
+                className="auth-input"
+                placeholder="비밀번호 (6자 이상)"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                disabled={authBusy}
+              />
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={authBusy}
+              >
+                <LogIn size={16} /> 로그인
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={authBusy}
+                onClick={(e) => handleAuthSubmit(e, 'register')}
+              >
+                <UserPlus size={16} /> 회원가입
+              </button>
+            </form>
           )}
         </div>
       </header>
 
-      {/* 배틀 룰 전환 버튼 (Abstract Factory + Proxy 캐싱 테스트) */}
+      {/* 배틀 룰 전환 버튼 */}
       <div className="control-bar">
         <div className="btn-group">
           <button
@@ -197,7 +249,7 @@ function App() {
           </button>
         </div>
 
-        {/* 정렬 전략 선택 버튼 (Strategy 패턴) & 검색창 */}
+        {/* 정렬 전략 선택 버튼 & 검색창 */}
         <div className="btn-group">
           <button
             className={`btn ${sortType === 'usage' ? 'btn-active-tab' : ''}`}
@@ -290,10 +342,8 @@ function App() {
             return (
               <article key={pokemon.id} className="pokemon-card">
                 <div className="card-top">
-                  {/* [Abstract Factory] 룰별 순위 배지 */}
                   {rankBadge.render(pokemon.rank)}
 
-                  {/* [Observer] 즐겨찾기 토글 버튼 */}
                   <button
                     className="fav-btn"
                     onClick={() => pokemonFacade.toggleFavorite(pokemon.id)}
@@ -368,7 +418,7 @@ function App() {
         </main>
       )}
 
-      {/* 과제 시연용 디자인 패턴 8종 요약 배지 */}
+      {/* 적용된 디자인 패턴 8종 요약 배지 */}
       <footer className="pattern-footer">
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#111827' }}>
           <Layers size={16} color="#4f46e5" />
