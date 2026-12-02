@@ -1,4 +1,5 @@
 type ResourceKind = 'move' | 'item' | 'ability';
+type SlugIndex = Map<string, string>;
 
 interface NamedApiListResponse {
   results: { name: string; url: string }[];
@@ -13,7 +14,6 @@ interface LocalizedNameResponse {
 
 const CACHE_KEY = 'pochamp_ko_dict_v1';
 
-// PokéAPI에 없거나 특수 처리해야 하는 기본 사전
 const BUILTIN_KO_DICT: Record<string, string> = {
   'item:nothing': '없음',
   'move:nothing': '없음',
@@ -24,16 +24,23 @@ const BUILTIN_KO_DICT: Record<string, string> = {
 };
 
 export class KoreanTranslator {
-  private static cache: Record<string, string> = KoreanTranslator.loadCache();
-  private static slugIndexMap: Partial<Record<ResourceKind, Map<string, string>>> = {};
-  private static slugIndexPromises: Partial<Record<ResourceKind, Promise>>> = {};
+  private static cache: Record<string, string> = { ...BUILTIN_KO_DICT };
+  private static cacheLoaded = false;
+  private static slugIndexMap: Partial<Record<ResourceKind, SlugIndex>> = {};
+  private static slugIndexPromises: Partial<
+    Record<ResourceKind, Promise<SlugIndex>>
+  > = {};
 
-  private static loadCache(): Record<string, string> {
+  private static ensureCacheLoaded(): void {
+    if (this.cacheLoaded) return;
+    this.cacheLoaded = true;
     try {
       const raw = localStorage.getItem(CACHE_KEY);
-      return raw ? { ...BUILTIN_KO_DICT, ...JSON.parse(raw) } : { ...BUILTIN_KO_DICT };
+      if (raw) {
+        this.cache = { ...BUILTIN_KO_DICT, ...JSON.parse(raw) };
+      }
     } catch {
-      return { ...BUILTIN_KO_DICT };
+      this.cache = { ...BUILTIN_KO_DICT };
     }
   }
 
@@ -61,40 +68,44 @@ export class KoreanTranslator {
       .replace(/\b\w/g, (ch) => ch.toUpperCase());
   }
 
-  // PokéAPI의 전체 슬러그 목록을 최초 1회만 받아 압축 키(fakeout) -> 공식 슬러그(fake-out) 매핑
-  private static async getSlugIndex(kind: ResourceKind): Promise> {
+  private static async getSlugIndex(kind: ResourceKind): Promise<SlugIndex> {
     const existing = this.slugIndexMap[kind];
     if (existing) return existing;
 
-    if (!this.slugIndexPromises[kind]) {
+    let pending = this.slugIndexPromises[kind];
+    if (!pending) {
       const limit = kind === 'item' ? 2500 : kind === 'move' ? 1500 : 500;
-      this.slugIndexPromises[kind] = fetch(
-        `https://pokeapi.co/api/v2/${kind}?limit=${limit}`
-      )
+      pending = fetch(`https://pokeapi.co/api/v2/${kind}?limit=${limit}`)
         .then((res) => {
           if (!res.ok) throw new Error(`PokéAPI ${kind} 목록 조회 실패`);
           return res.json() as Promise<NamedApiListResponse>;
         })
         .then((json) => {
-          const map = new Map<string, string>();
+          const map: SlugIndex = new Map();
           for (const entry of json.results) {
             map.set(this.normalizeKey(entry.name), entry.name);
           }
           this.slugIndexMap[kind] = map;
           return map;
         })
-        .catch(() => new Map<string, string>());
+        .catch(() => {
+          const empty: SlugIndex = new Map();
+          return empty;
+        });
+
+      this.slugIndexPromises[kind] = pending;
     }
 
-    return this.slugIndexPromises[kind]!;
+    return pending;
   }
 
-  // 미번역 키들을 중복 없이 일괄 조회 (동시 요청 수 12개로 제한해 안정성 확보)
   public static async preload(keys: {
     moves: string[];
     items: string[];
     abilities: string[];
   }): Promise<void> {
+    this.ensureCacheLoaded();
+
     const tasks: { kind: ResourceKind; raw: string; key: string }[] = [];
     const seen = new Set<string>();
 
@@ -157,6 +168,7 @@ export class KoreanTranslator {
   }
 
   public static translate(kind: ResourceKind, raw: string): string {
+    this.ensureCacheLoaded();
     const ck = this.cacheKey(kind, raw);
     return this.cache[ck] ?? this.formatFallback(raw);
   }

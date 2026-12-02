@@ -295,6 +295,18 @@ function App() {
 
       {/* [Abstract Factory] 룰별 상단 배너 렌더링 */}
       {ruleBanner.render()}
+      {stats[0]?.seasonLabel && (
+        <div
+          style={{
+            marginBottom: '14px',
+            fontSize: '0.85rem',
+            fontWeight: 600,
+            color: '#4b5563',
+          }}
+        >
+          현재 적용 데이터: {stats[0].seasonLabel}
+        </div>
+      )}
 
       {/* [Factory Method] 차트 위젯 영역 */}
       <div className="chart-section">
