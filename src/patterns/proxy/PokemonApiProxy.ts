@@ -58,7 +58,7 @@ const POKEAPI_SLUG_OVERRIDES: Record<string, string> = {
   morpeko: 'morpeko-full-belly',
 };
 
-const TOP_LIMIT = 20;
+const TOP_LIMIT = 30;
 
 class RealPokemonDataService implements IPokemonDataService {
   private toPokeApiSlug(smogonName: string): string {
