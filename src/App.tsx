@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   BarChart3,
+  Database,
   Layers,
   LogIn,
   LogOut,
@@ -16,9 +17,15 @@ import {
   type SortType,
 } from './patterns/facade/PokemonServiceFacade';
 import {
-  type StatChartCreator,
+  AbilitiesWidgetCreator,
+  ItemsWidgetCreator,
+  MovesWidgetCreator,
+  NaturesWidgetCreator,
+  TeammatesWidgetCreator,
   UsageChartCreator,
   WinRateChartCreator,
+  type DetailStatWidgetCreator,
+  type StatChartCreator,
 } from './patterns/factory-method/StatChartFactory';
 import type { AppState } from './patterns/observer/AppStateSubject';
 
@@ -31,9 +38,9 @@ const TYPE_STYLE: Record<string, { label: string; bg: string }> = {
   flying: { label: '비행', bg: '#38bdf8' },
   ghost: { label: '고스트', bg: '#7c3aed' },
   fairy: { label: '페어리', bg: '#ec4899' },
-  dark: { label: '악', bg: '#374151' },
+  dark: { label: '악', bg: '#334155' },
   steel: { label: '강철', bg: '#64748b' },
-  normal: { label: '노말', bg: '#9ca3af' },
+  normal: { label: '노말', bg: '#94a3b8' },
   fighting: { label: '격투', bg: '#c2410c' },
   psychic: { label: '에스퍼', bg: '#f43f5e' },
   ground: { label: '땅', bg: '#d97706' },
@@ -43,14 +50,34 @@ const TYPE_STYLE: Record<string, { label: string; bg: string }> = {
   bug: { label: '벌레', bg: '#84cc16' },
 };
 
+const BASE_STAT_META: {
+  key: keyof PokemonStat['baseStats'];
+  label: string;
+}[] = [
+  { key: 'hp', label: 'H 체력' },
+  { key: 'atk', label: 'A 공격' },
+  { key: 'def', label: 'B 방어' },
+  { key: 'spa', label: 'C 특공' },
+  { key: 'spd', label: 'D 특방' },
+  { key: 'spe', label: 'S 스피드' },
+];
+
+function getBaseStatColor(value: number): string {
+  if (value >= 120) return '#059669';
+  if (value >= 95) return '#2563eb';
+  if (value >= 70) return '#d97706';
+  return '#dc2626';
+}
+
 function App() {
   const [rule, setRule] = useState<BattleRule>('single');
   const [sortType, setSortType] = useState<SortType>('usage');
+  const [viewMode, setViewMode] = useState<'db' | 'chart'>('db');
   const [chartType, setChartType] = useState<'usage' | 'win'>('usage');
   const [searchTerm, setSearchTerm] = useState('');
   const [onlyFavorites, setOnlyFavorites] = useState(false);
+  const [selectedName, setSelectedName] = useState<string | null>(null);
 
-  // 자체 아이디/비밀번호 입력 상태
   const [userId, setUserId] = useState('');
   const [password, setPassword] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
@@ -65,13 +92,12 @@ function App() {
   );
 
   useEffect(() => {
-    const unsubscribe = pokemonFacade.subscribeState((nextState) => {
+    return pokemonFacade.subscribeState((nextState) => {
       setAppState(nextState);
     });
-    return unsubscribe;
   }, []);
 
-  // [Facade -> Proxy -> Adapter] 배틀 룰 변경 시 포켓몬 통계 조회
+  // [Facade -> Proxy -> Adapter] 배틀 룰 변경 시 Champions Reg M-C 실측 통계 조회
   useEffect(() => {
     let cancelled = false;
 
@@ -82,6 +108,7 @@ function App() {
         const result = await pokemonFacade.fetchPokemonStats(rule, 'usage');
         if (!cancelled) {
           setStats(result);
+          setSelectedName(result[0]?.name ?? null);
         }
       } catch (err) {
         if (!cancelled) {
@@ -104,7 +131,7 @@ function App() {
     };
   }, [rule]);
 
-  // [Abstract Factory] 현재 배틀 룰에 맞는 UI 제품군 생성
+  // [Abstract Factory] 현재 배틀 룰에 맞는 DB 헤더 & 순위 배지 생성
   const ruleUIFactory = useMemo(() => getBattleRuleUIFactory(rule), [rule]);
   const ruleBanner = useMemo(() => ruleUIFactory.createBanner(), [ruleUIFactory]);
   const rankBadge = useMemo(
@@ -112,13 +139,29 @@ function App() {
     [ruleUIFactory]
   );
 
-  // [Factory Method] 선택된 지표에 맞는 차트 생성기 교체
+  // [Factory Method] 전체 차트 생성기 & 상세 DB 위젯 5종 생성기
   const chartCreator: StatChartCreator = useMemo(
     () =>
       chartType === 'usage'
         ? new UsageChartCreator()
         : new WinRateChartCreator(),
     [chartType]
+  );
+
+  const detailCreators = useMemo<
+    Record<
+      'moves' | 'items' | 'abilities' | 'natures' | 'teammates',
+      DetailStatWidgetCreator
+    >
+  >(
+    () => ({
+      moves: new MovesWidgetCreator(),
+      items: new ItemsWidgetCreator(),
+      abilities: new AbilitiesWidgetCreator(),
+      natures: new NaturesWidgetCreator(),
+      teammates: new TeammatesWidgetCreator(),
+    }),
+    []
   );
 
   // [Strategy + Facade] 검색/즐겨찾기 필터 후 선택된 정렬 전략 실행
@@ -136,6 +179,27 @@ function App() {
 
     return pokemonFacade.sortPokemonStats(filtered, sortType);
   }, [stats, sortType, searchTerm, onlyFavorites, appState.favoriteIds]);
+
+  // 파트너 한글명 변환 및 클릭 점프용 조회 맵
+  const pokemonByLowerName = useMemo(() => {
+    const map = new Map<string, PokemonStat>();
+    for (const p of stats) {
+      map.set(p.name.toLowerCase(), p);
+    }
+    return map;
+  }, [stats]);
+
+  const selectedPokemon = useMemo(() => {
+    if (displayedStats.length === 0) return null;
+    return (
+      displayedStats.find((p) => p.name === selectedName) ?? displayedStats[0]
+    );
+  }, [displayedStats, selectedName]);
+
+  const maxUsageInList = useMemo(() => {
+    if (stats.length === 0) return 100;
+    return Math.max(...stats.map((p) => p.usageRate), 1);
+  }, [stats]);
 
   const handleAuthSubmit = async (
     e: FormEvent,
@@ -164,289 +228,456 @@ function App() {
     }
   };
 
-  // 내부 가상 도메인(@pochamp.local)을 제거한 깔끔한 아이디 표시
   const displayUserId = appState.user?.email
     ? appState.user.email.replace('@pochamp.local', '')
     : '';
 
-  return (
-    <div className="dashboard-container">
-      {/* 상단 헤더 & 자체 아이디/비밀번호 로그인 영역 */}
-      <header className="top-header">
-        <h1 className="brand-title">
-          <Swords size={24} color="#4f46e5" />
-          포켓몬 챔피언스 랭크 통계
-        </h1>
+  const baseStatTotal = selectedPokemon
+    ? selectedPokemon.baseStats.hp +
+      selectedPokemon.baseStats.atk +
+      selectedPokemon.baseStats.def +
+      selectedPokemon.baseStats.spa +
+      selectedPokemon.baseStats.spd +
+      selectedPokemon.baseStats.spe
+    : 0;
 
-        <div className="auth-area">
-          {appState.user ? (
-            <>
-              <div className="user-chip">
-                <span>트레이너: {displayUserId}</span>
+  return (
+    <div className="app-shell">
+      {/* 상단 고정 네비게이션 바 */}
+      <header className="navbar">
+        <div className="navbar-inner">
+          <div className="brand-group">
+            <h1 className="brand-title">
+              <Swords size={20} color="#2563eb" />
+              <span>PokeDB</span>
+              <span className="brand-sub">Champions Reg M-C</span>
+            </h1>
+
+            <nav className="rule-switch" aria-label="배틀 룰 선택">
+              <button
+                className={`rule-tab ${rule === 'single' ? 'rule-tab--single-active' : ''}`}
+                onClick={() => setRule('single')}
+              >
+                싱글 배틀
+              </button>
+              <button
+                className={`rule-tab ${rule === 'double' ? 'rule-tab--double-active' : ''}`}
+                onClick={() => setRule('double')}
+              >
+                더블 배틀
+              </button>
+            </nav>
+          </div>
+
+          <div className="auth-area">
+            {appState.user ? (
+              <div className="user-logged-in">
+                <span className="user-chip">트레이너: {displayUserId}</span>
+                <button
+                  className="btn btn-sm"
+                  onClick={() => pokemonFacade.logout()}
+                >
+                  <LogOut size={14} /> 로그아웃
+                </button>
               </div>
-              <button
-                className="btn"
-                onClick={() => pokemonFacade.logout()}
+            ) : (
+              <form
+                className="auth-form"
+                onSubmit={(e) => handleAuthSubmit(e, 'login')}
               >
-                <LogOut size={16} /> 로그아웃
-              </button>
-            </>
-          ) : (
-            <form
-              className="auth-form"
-              onSubmit={(e) => handleAuthSubmit(e, 'login')}
-            >
-              <input
-                type="text"
-                className="auth-input"
-                placeholder="아이디 입력"
-                value={userId}
-                onChange={(e) => setUserId(e.target.value)}
-                disabled={authBusy}
-              />
-              <input
-                type="password"
-                className="auth-input"
-                placeholder="비밀번호 (6자 이상)"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                disabled={authBusy}
-              />
-              <button
-                type="submit"
-                className="btn btn-primary"
-                disabled={authBusy}
-              >
-                <LogIn size={16} /> 로그인
-              </button>
-              <button
-                type="button"
-                className="btn"
-                disabled={authBusy}
-                onClick={(e) => handleAuthSubmit(e, 'register')}
-              >
-                <UserPlus size={16} /> 회원가입
-              </button>
-            </form>
-          )}
+                <input
+                  type="text"
+                  className="auth-input"
+                  placeholder="아이디"
+                  value={userId}
+                  onChange={(e) => setUserId(e.target.value)}
+                  disabled={authBusy}
+                />
+                <input
+                  type="password"
+                  className="auth-input"
+                  placeholder="비밀번호(6자+)"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  disabled={authBusy}
+                />
+                <button
+                  type="submit"
+                  className="btn btn-sm btn-primary"
+                  disabled={authBusy}
+                >
+                  <LogIn size={14} /> 로그인
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={authBusy}
+                  onClick={(e) => handleAuthSubmit(e, 'register')}
+                >
+                  <UserPlus size={14} /> 가입
+                </button>
+              </form>
+            )}
+          </div>
         </div>
       </header>
 
-      {/* 배틀 룰 전환 버튼 */}
-      <div className="control-bar">
-        <div className="btn-group">
-          <button
-            className={`btn ${rule === 'single' ? 'btn-active-single' : ''}`}
-            onClick={() => setRule('single')}
-          >
-            싱글 배틀
-          </button>
-          <button
-            className={`btn ${rule === 'double' ? 'btn-active-double' : ''}`}
-            onClick={() => setRule('double')}
-          >
-            더블 배틀
-          </button>
-        </div>
+      <div className="page-container">
+        {/* [Abstract Factory] 룰별 상단 DB 헤더 */}
+        {ruleBanner.render(stats[0]?.seasonLabel)}
 
-        {/* 정렬 전략 선택 버튼 & 검색창 */}
-        <div className="btn-group">
-          <button
-            className={`btn ${sortType === 'usage' ? 'btn-active-tab' : ''}`}
-            onClick={() => setSortType('usage')}
-          >
-            사용률순
-          </button>
-          <button
-            className={`btn ${sortType === 'win' ? 'btn-active-tab' : ''}`}
-            onClick={() => setSortType('win')}
-          >
-            승률순
-          </button>
-          <button
-            className={`btn ${sortType === 'name' ? 'btn-active-tab' : ''}`}
-            onClick={() => setSortType('name')}
-          >
-            이름순
-          </button>
-          <button
-            className={`btn ${onlyFavorites ? 'btn-active-tab' : ''}`}
-            onClick={() => setOnlyFavorites((prev) => !prev)}
-          >
-            <Star
-              size={15}
-              fill={onlyFavorites ? '#facc15' : 'none'}
-              color={onlyFavorites ? '#facc15' : 'currentColor'}
-            />
-            즐겨찾기 ({appState.favoriteIds.length})
-          </button>
-
-          <div className="search-box">
-            <Search size={16} color="#6b7280" />
-            <input
-              type="text"
-              placeholder="포켓몬 이름 검색..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* [Abstract Factory] 룰별 상단 배너 렌더링 */}
-      {ruleBanner.render()}
-      {stats[0]?.seasonLabel && (
-        <div
-          style={{
-            marginBottom: '14px',
-            fontSize: '0.85rem',
-            fontWeight: 600,
-            color: '#4b5563',
-          }}
-        >
-          현재 적용 데이터: {stats[0].seasonLabel}
-        </div>
-      )}
-
-      {/* [Factory Method] 차트 위젯 영역 */}
-      <div className="chart-section">
-        <div className="chart-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
-            <BarChart3 size={18} color="#4f46e5" />
-            통계 차트 (Factory Method)
-          </div>
+        {/* 상단 컨트롤 툴바 (뷰 전환 + 정렬 Strategy + 즐겨찾기 + 검색) */}
+        <div className="toolbar">
           <div className="btn-group">
             <button
-              className={`btn ${chartType === 'usage' ? 'btn-active-tab' : ''}`}
-              onClick={() => setChartType('usage')}
+              className={`btn btn-sm ${viewMode === 'db' ? 'btn-active' : ''}`}
+              onClick={() => setViewMode('db')}
             >
-              사용률 차트
+              <Database size={14} /> 랭킹 · 상세 DB
             </button>
             <button
-              className={`btn ${chartType === 'win' ? 'btn-active-tab' : ''}`}
-              onClick={() => setChartType('win')}
+              className={`btn btn-sm ${viewMode === 'chart' ? 'btn-active' : ''}`}
+              onClick={() => setViewMode('chart')}
             >
-              승률 차트
+              <BarChart3 size={14} /> 전체 비교 차트
             </button>
+          </div>
+
+          <div className="btn-group">
+            <button
+              className={`btn btn-sm ${sortType === 'usage' ? 'btn-active' : ''}`}
+              onClick={() => setSortType('usage')}
+            >
+              사용률순
+            </button>
+            <button
+              className={`btn btn-sm ${sortType === 'win' ? 'btn-active' : ''}`}
+              onClick={() => setSortType('win')}
+            >
+              기대승률순
+            </button>
+            <button
+              className={`btn btn-sm ${sortType === 'name' ? 'btn-active' : ''}`}
+              onClick={() => setSortType('name')}
+            >
+              이름순
+            </button>
+            <button
+              className={`btn btn-sm ${onlyFavorites ? 'btn-active' : ''}`}
+              onClick={() => setOnlyFavorites((prev) => !prev)}
+            >
+              <Star
+                size={13}
+                fill={onlyFavorites ? '#facc15' : 'none'}
+                color={onlyFavorites ? '#facc15' : 'currentColor'}
+              />
+              북마크 ({appState.favoriteIds.length})
+            </button>
+
+            <div className="search-box">
+              <Search size={14} color="#64748b" />
+              <input
+                type="text"
+                placeholder="포켓몬 검색..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+              />
+            </div>
           </div>
         </div>
 
-        {!loading && displayedStats.length > 0 && chartCreator.renderWidget(displayedStats)}
+        {/* 메인 콘텐츠 */}
+        {loading ? (
+          <div className="state-box">
+            Pokémon Champions Regulation M-C 실측 데이터와 한글 번역을 불러오는 중입니다...
+          </div>
+        ) : errorMsg ? (
+          <div className="state-box state-box--error">오류 발생: {errorMsg}</div>
+        ) : displayedStats.length === 0 ? (
+          <div className="state-box">조건에 맞는 포켓몬이 없습니다.</div>
+        ) : viewMode === 'chart' ? (
+          <div className="chart-view-wrap">
+            <div className="chart-subbar">
+              <button
+                className={`btn btn-sm ${chartType === 'usage' ? 'btn-active' : ''}`}
+                onClick={() => setChartType('usage')}
+              >
+                사용률 차트
+              </button>
+              <button
+                className={`btn btn-sm ${chartType === 'win' ? 'btn-active' : ''}`}
+                onClick={() => setChartType('win')}
+              >
+                기대 승률(GXE) 차트
+              </button>
+            </div>
+            {chartCreator.renderWidget(displayedStats)}
+          </div>
+        ) : (
+          <div className="db-workspace">
+            {/* 좌측 패널: 고밀도 랭킹 리스트 */}
+            <aside className="db-panel ranking-panel">
+              <div className="db-panel-header">
+                <h3>사용률 랭킹 TOP {displayedStats.length}</h3>
+                <span className="db-panel-sub">클릭하여 상세 보기</span>
+              </div>
+
+              <ul className="ranking-list">
+                {displayedStats.map((pokemon) => {
+                  const isSelected = selectedPokemon?.name === pokemon.name;
+                  const isFav = appState.favoriteIds.includes(pokemon.id);
+                  const usageBarWidth = Math.max(
+                    4,
+                    Math.min(100, (pokemon.usageRate / maxUsageInList) * 100)
+                  );
+
+                  return (
+                    <li
+                      key={pokemon.name}
+                      className={`ranking-row ${isSelected ? 'ranking-row--selected' : ''}`}
+                      onClick={() => setSelectedName(pokemon.name)}
+                    >
+                      <div className="ranking-row-rank">
+                        {rankBadge.render(pokemon.rank)}
+                      </div>
+
+                      <img
+                        className="ranking-sprite"
+                        src={pokemon.spriteUrl}
+                        alt={pokemon.koreanName}
+                        loading="lazy"
+                      />
+
+                      <div className="ranking-info">
+                        <div className="ranking-name-line">
+                          <span className="ranking-ko-name">{pokemon.koreanName}</span>
+                          <span className="ranking-usage-text">
+                            {pokemon.usageRate.toFixed(2)}%
+                          </span>
+                        </div>
+
+                        <div className="ranking-sub-line">
+                          <div className="mini-type-list">
+                            {pokemon.types.map((t) => {
+                              const style = TYPE_STYLE[t] ?? {
+                                label: t,
+                                bg: '#64748b',
+                              };
+                              return (
+                                <span
+                                  key={t}
+                                  className="mini-type-badge"
+                                  style={{ backgroundColor: style.bg }}
+                                >
+                                  {style.label}
+                                </span>
+                              );
+                            })}
+                          </div>
+                          <div className="ranking-mini-bar">
+                            <div
+                              className="ranking-mini-bar-fill"
+                              style={{ width: `${usageBarWidth}%` }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <button
+                        className="fav-icon-btn"
+                        aria-label="즐겨찾기 토글"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          pokemonFacade.toggleFavorite(pokemon.id);
+                        }}
+                      >
+                        <Star
+                          size={16}
+                          fill={isFav ? '#facc15' : 'none'}
+                          color={isFav ? '#eab308' : '#cbd5e1'}
+                        />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </aside>
+
+            {/* 우측 패널: 선택된 포켓몬 상세 DB */}
+            {selectedPokemon && (
+              <main className="detail-column">
+                <section className="db-panel detail-hero">
+                  <div className="detail-hero-top">
+                    <div className="detail-identity">
+                      <div className="detail-artwork-box">
+                        <img
+                          src={selectedPokemon.spriteUrl}
+                          alt={selectedPokemon.koreanName}
+                        />
+                      </div>
+
+                      <div className="detail-title-block">
+                        <div className="detail-badge-row">
+                          {rankBadge.render(selectedPokemon.rank)}
+                          <span className="detail-dex-no">
+                            No.{selectedPokemon.id} · {selectedPokemon.name}
+                          </span>
+                        </div>
+                        <h2 className="detail-ko-title">
+                          {selectedPokemon.koreanName}
+                        </h2>
+                        <div className="type-list">
+                          {selectedPokemon.types.map((t) => {
+                            const style = TYPE_STYLE[t] ?? {
+                              label: t,
+                              bg: '#64748b',
+                            };
+                            return (
+                              <span
+                                key={t}
+                                className="type-badge"
+                                style={{ backgroundColor: style.bg }}
+                              >
+                                {style.label}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      className="btn btn-sm"
+                      onClick={() =>
+                        pokemonFacade.toggleFavorite(selectedPokemon.id)
+                      }
+                    >
+                      <Star
+                        size={15}
+                        fill={
+                          appState.favoriteIds.includes(selectedPokemon.id)
+                            ? '#facc15'
+                            : 'none'
+                        }
+                        color={
+                          appState.favoriteIds.includes(selectedPokemon.id)
+                            ? '#eab308'
+                            : '#64748b'
+                        }
+                      />
+                      {appState.favoriteIds.includes(selectedPokemon.id)
+                        ? '북마크됨'
+                        : '북마크'}
+                    </button>
+                  </div>
+
+                  {/* 핵심 지표 3칸 */}
+                  <div className="kpi-strip">
+                    <div className="kpi-cell">
+                      <span className="kpi-label">사용률</span>
+                      <strong className="kpi-value">
+                        {selectedPokemon.usageRate.toFixed(2)}%
+                      </strong>
+                    </div>
+                    <div className="kpi-cell">
+                      <span className="kpi-label">기대 승률 (GXE)</span>
+                      <strong className="kpi-value">
+                        {selectedPokemon.winRate.toFixed(1)}%
+                      </strong>
+                    </div>
+                    <div className="kpi-cell">
+                      <span className="kpi-label">표본 등장 수</span>
+                      <strong className="kpi-value">
+                        {selectedPokemon.rawCount.toLocaleString()}회
+                      </strong>
+                    </div>
+                  </div>
+
+                  {/* 6개 종족값 가로 바 */}
+                  <div className="base-stats-block">
+                    <div className="base-stats-header">
+                      <span>종족값 (Base Stats)</span>
+                      <strong>합계 {baseStatTotal}</strong>
+                    </div>
+                    <div className="base-stats-grid">
+                      {BASE_STAT_META.map(({ key, label }) => {
+                        const val = selectedPokemon.baseStats[key];
+                        const pct = Math.min(100, (val / 200) * 100);
+                        return (
+                          <div key={key} className="base-stat-row">
+                            <span className="base-stat-label">{label}</span>
+                            <span className="base-stat-num">{val}</span>
+                            <div className="base-stat-track">
+                              <div
+                                className="base-stat-fill"
+                                style={{
+                                  width: `${pct}%`,
+                                  backgroundColor: getBaseStatColor(val),
+                                }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </section>
+
+                {/* [Factory Method] 상세 채용률 위젯 5종 그리드 */}
+                <div className="detail-widgets-grid">
+                  {detailCreators.moves.renderWidget(selectedPokemon.topMoves)}
+                  {detailCreators.items.renderWidget(selectedPokemon.topItems)}
+                  {detailCreators.abilities.renderWidget(
+                    selectedPokemon.topAbilities
+                  )}
+                  {detailCreators.natures.renderWidget(
+                    selectedPokemon.topNatures
+                  )}
+                  {detailCreators.teammates.renderWidget(
+                    selectedPokemon.topTeammates,
+                    {
+                      resolveLabel: (mateName) => {
+                        const found = pokemonByLowerName.get(
+                          mateName.toLowerCase()
+                        );
+                        return found
+                          ? `${found.koreanName} (#${found.rank})`
+                          : mateName;
+                      },
+                      isClickable: (mateName) =>
+                        pokemonByLowerName.has(mateName.toLowerCase()),
+                      onSelectItem: (mateName) => {
+                        const found = pokemonByLowerName.get(
+                          mateName.toLowerCase()
+                        );
+                        if (found) setSelectedName(found.name);
+                      },
+                    }
+                  )}
+                </div>
+              </main>
+            )}
+          </div>
+        )}
+
+        {/* 적용된 디자인 패턴 8종 요약 바 */}
+        <footer className="pattern-footer">
+          <div className="pattern-footer-title">
+            <Layers size={15} color="#2563eb" />
+            <span>적용된 소프트웨어 디자인 패턴 8종</span>
+          </div>
+          <div className="pattern-tags">
+            <span className="pattern-tag">Singleton · Firebase Auth</span>
+            <span className="pattern-tag">Adapter · Smogon+PokéAPI+한글화</span>
+            <span className="pattern-tag">Proxy · 5분 캐싱</span>
+            <span className="pattern-tag">Facade · 단일 서비스 창구</span>
+            <span className="pattern-tag">Strategy · 정렬 전략</span>
+            <span className="pattern-tag">Observer · 인증/북마크 구독</span>
+            <span className="pattern-tag">Factory Method · 상세위젯/차트</span>
+            <span className="pattern-tag">Abstract Factory · 룰별 UI 세트</span>
+          </div>
+        </footer>
       </div>
-
-      {/* 포켓몬 카드 목록 */}
-      {loading ? (
-        <p style={{ textAlign: 'center', padding: '40px 0', color: '#6b7280' }}>
-          실시간 PokéAPI에서 포켓몬 데이터를 불러오는 중입니다...
-        </p>
-      ) : errorMsg ? (
-        <p style={{ textAlign: 'center', padding: '40px 0', color: '#dc2626' }}>
-          오류 발생: {errorMsg}
-        </p>
-      ) : displayedStats.length === 0 ? (
-        <p style={{ textAlign: 'center', padding: '40px 0', color: '#6b7280' }}>
-          조건에 맞는 포켓몬이 없습니다.
-        </p>
-      ) : (
-        <main className="pokemon-grid">
-          {displayedStats.map((pokemon) => {
-            const isFav = appState.favoriteIds.includes(pokemon.id);
-            return (
-              <article key={pokemon.id} className="pokemon-card">
-                <div className="card-top">
-                  {rankBadge.render(pokemon.rank)}
-
-                  <button
-                    className="fav-btn"
-                    onClick={() => pokemonFacade.toggleFavorite(pokemon.id)}
-                    aria-label="즐겨찾기 토글"
-                  >
-                    <Star
-                      size={20}
-                      fill={isFav ? '#facc15' : 'none'}
-                      color={isFav ? '#eab308' : '#9ca3af'}
-                    />
-                  </button>
-                </div>
-
-                <div className="sprite-wrap">
-                  <img src={pokemon.spriteUrl} alt={pokemon.koreanName} />
-                </div>
-
-                <div>
-                  <h3 className="poke-name">{pokemon.koreanName}</h3>
-                  <span className="poke-subname">
-                    No.{pokemon.id} · {pokemon.name}
-                  </span>
-                  <div className="type-list">
-                    {pokemon.types.map((t) => {
-                      const style = TYPE_STYLE[t] ?? { label: t, bg: '#6b7280' };
-                      return (
-                        <span
-                          key={t}
-                          className="type-badge"
-                          style={{ backgroundColor: style.bg }}
-                        >
-                          {style.label}
-                        </span>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="stat-row">
-                  <div className="stat-box">
-                    <span className="stat-label">사용률</span>
-                    <span className="stat-value">{pokemon.usageRate}%</span>
-                  </div>
-                  <div className="stat-box">
-                    <span className="stat-label">승률</span>
-                    <span className="stat-value">{pokemon.winRate}%</span>
-                  </div>
-                </div>
-
-                <div className="detail-list">
-                  <strong>주요 기술 TOP 3</strong>
-                  {pokemon.topMoves.map((move) => (
-                    <div key={move.name} className="detail-item">
-                      <span>{move.name}</span>
-                      <span>{move.rate}%</span>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="detail-list">
-                  <strong>주요 지닌물건</strong>
-                  {pokemon.topItems.map((item) => (
-                    <div key={item.name} className="detail-item">
-                      <span>{item.name}</span>
-                      <span>{item.rate}%</span>
-                    </div>
-                  ))}
-                </div>
-              </article>
-            );
-          })}
-        </main>
-      )}
-
-      {/* 적용된 디자인 패턴 8종 요약 배지 */}
-      <footer className="pattern-footer">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#111827' }}>
-          <Layers size={16} color="#4f46e5" />
-          적용된 소프트웨어 디자인 패턴 8종 (F12 콘솔에서 Proxy 캐싱 로그 확인 가능)
-        </div>
-        <div className="pattern-tags">
-          <span className="pattern-tag">1. Singleton (Firebase Auth)</span>
-          <span className="pattern-tag">2. Adapter (PokéAPI 통합)</span>
-          <span className="pattern-tag">3. Proxy (API 캐싱)</span>
-          <span className="pattern-tag">4. Facade (통합 서비스)</span>
-          <span className="pattern-tag">5. Strategy (정렬 교체)</span>
-          <span className="pattern-tag">6. Observer (인증/즐겨찾기)</span>
-          <span className="pattern-tag">7. Factory Method (차트 생성)</span>
-          <span className="pattern-tag">8. Abstract Factory (룰별 UI 세트)</span>
-        </div>
-      </footer>
     </div>
   );
 }
