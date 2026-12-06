@@ -4,7 +4,11 @@ import {
   type AppState,
   type IObserver,
 } from '../observer/AppStateSubject';
-import { PokemonApiProxy } from '../proxy/PokemonApiProxy';
+import {
+  PokemonApiProxy,
+  type PokemonStatsPageResult,
+  type RawSearchHit,
+} from '../proxy/PokemonApiProxy';
 import { FirebaseManager } from '../singleton/FirebaseManager';
 import {
   NameSortStrategy,
@@ -36,13 +40,51 @@ export class PokemonServiceFacade {
     this.stateSubject = new AppStateSubject();
   }
 
-  // 1. 통계 데이터 조회 (Proxy -> RealService -> Adapter) + 정렬 (Strategy)
-  public async fetchPokemonStats(
+  // 1-A. 최초 30마리 조회 (Proxy 캐시 + 지연 로딩) + 정렬 (Strategy)
+  public async fetchPokemonStatsPage(
     rule: BattleRule,
+    sortType: SortType,
+    pageSize = 30
+  ): Promise<PokemonStatsPageResult> {
+    const page = await this.apiProxy.getInitialPage(rule, pageSize);
+    return {
+      ...page,
+      items: this.sortPokemonStats(page.items, sortType),
+    };
+  }
+
+  // 1-B. 다음 30마리 추가 로드 (지연 로딩)
+  public async loadMorePokemonStats(
+    rule: BattleRule,
+    sortType: SortType,
+    pageSize = 30
+  ): Promise<PokemonStatsPageResult> {
+    const page = await this.apiProxy.loadMore(rule, pageSize);
+    return {
+      ...page,
+      items: this.sortPokemonStats(page.items, sortType),
+    };
+  }
+
+  // 1-C. 파트너 클릭·검색 시 미로드 포켓몬 1마리 즉시 로드
+  public async loadPokemonByName(
+    rule: BattleRule,
+    smogonName: string,
     sortType: SortType
-  ): Promise<PokemonStat[]> {
-    const stats = await this.apiProxy.getPokemonStats(rule);
-    return this.sortPokemonStats(stats, sortType);
+  ): Promise<PokemonStatsPageResult & { target: PokemonStat | null }> {
+    const res = await this.apiProxy.loadSingleByName(rule, smogonName);
+    return {
+      ...res,
+      items: this.sortPokemonStats(res.items, sortType),
+    };
+  }
+
+  // 1-D. 아직 로드되지 않은 하위권 포켓몬 영문명 검색
+  public searchUnloadedPokemon(
+    rule: BattleRule,
+    keyword: string
+  ): RawSearchHit[] {
+    return this.apiProxy.searchRawByKeyword(rule, keyword);
   }
 
   // 2. 이미 불러온 데이터 정렬 기준 교체 (Strategy)
@@ -54,7 +96,7 @@ export class PokemonServiceFacade {
     return this.sorter.executeSort(stats);
   }
 
-  // 3. Firebase 로그인 / 로그아웃 (Singleton)
+  // 3. Firebase 아이디/비밀번호 회원가입 · 로그인 · 로그아웃 (Singleton)
   public isFirebaseConfigured(): boolean {
     return this.firebaseManager.isConfigured();
   }
@@ -87,5 +129,4 @@ export class PokemonServiceFacade {
   }
 }
 
-// 앱 전역에서 공유할 Facade 인스턴스
 export const pokemonFacade = new PokemonServiceFacade();
