@@ -62,6 +62,8 @@ const BASE_STAT_META: {
   { key: 'spe', label: 'S 스피드' },
 ];
 
+const PAGE_SIZE = 30;
+
 function getBaseStatColor(value: number): string {
   if (value >= 120) return '#059669';
   if (value >= 95) return '#2563eb';
@@ -83,7 +85,14 @@ function App() {
   const [authBusy, setAuthBusy] = useState(false);
 
   const [stats, setStats] = useState<PokemonStat[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [seasonLabel, setSeasonLabel] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadingTargetName, setLoadingTargetName] = useState<string | null>(
+    null
+  );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // [Observer + Facade] 로그인 사용자 및 즐겨찾기 상태 구독
@@ -97,18 +106,25 @@ function App() {
     });
   }, []);
 
-  // [Facade -> Proxy -> Adapter] 배틀 룰 변경 시 Champions Reg M-C 실측 통계 조회
+  // [Facade -> Proxy -> Adapter] 배틀 룰 변경 시 최초 30마리 지연 로드
   useEffect(() => {
     let cancelled = false;
 
-    const loadStats = async () => {
+    const loadInitial = async () => {
       setLoading(true);
       setErrorMsg(null);
       try {
-        const result = await pokemonFacade.fetchPokemonStats(rule, 'usage');
+        const page = await pokemonFacade.fetchPokemonStatsPage(
+          rule,
+          'usage',
+          PAGE_SIZE
+        );
         if (!cancelled) {
-          setStats(result);
-          setSelectedName(result[0]?.name ?? null);
+          setStats(page.items);
+          setTotalCount(page.totalCount);
+          setHasMore(page.hasMore);
+          setSeasonLabel(page.seasonLabel);
+          setSelectedName(page.items[0]?.name ?? null);
         }
       } catch (err) {
         if (!cancelled) {
@@ -125,11 +141,66 @@ function App() {
       }
     };
 
-    loadStats();
+    loadInitial();
     return () => {
       cancelled = true;
     };
   }, [rule]);
+
+  // 다음 30마리 추가 로딩 핸들러
+  const handleLoadMore = async () => {
+    if (loadingMore || !hasMore) return;
+    setLoadingMore(true);
+    try {
+      const page = await pokemonFacade.loadMorePokemonStats(
+        rule,
+        sortType,
+        PAGE_SIZE
+      );
+      setStats(page.items);
+      setTotalCount(page.totalCount);
+      setHasMore(page.hasMore);
+      setSeasonLabel(page.seasonLabel);
+    } catch (err) {
+      alert(
+        err instanceof Error
+          ? err.message
+          : '추가 포켓몬을 불러오지 못했습니다.'
+      );
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  // 미로드 포켓몬 1마리 즉시 조회 (파트너 점프 / 전체 검색 클릭)
+  const handleLoadSinglePokemon = async (smogonName: string) => {
+    const existing = stats.find(
+      (p) => p.name.toLowerCase() === smogonName.toLowerCase()
+    );
+    if (existing) {
+      setSelectedName(existing.name);
+      return;
+    }
+
+    setLoadingTargetName(smogonName);
+    try {
+      const res = await pokemonFacade.loadPokemonByName(
+        rule,
+        smogonName,
+        sortType
+      );
+      setStats(res.items);
+      setTotalCount(res.totalCount);
+      setHasMore(res.hasMore);
+      if (res.target) {
+        setSelectedName(res.target.name);
+      } else {
+        alert(`'${smogonName}'의 상세 데이터를 불러오지 못했습니다.`);
+      }
+    } finally {
+      setLoadingTargetName(null);
+    }
+  };
 
   // [Abstract Factory] 현재 배틀 룰에 맞는 DB 헤더 & 순위 배지 생성
   const ruleUIFactory = useMemo(() => getBattleRuleUIFactory(rule), [rule]);
@@ -180,13 +251,18 @@ function App() {
     return pokemonFacade.sortPokemonStats(filtered, sortType);
   }, [stats, sortType, searchTerm, onlyFavorites, appState.favoriteIds]);
 
-  // 파트너 한글명 변환 및 클릭 점프용 조회 맵
+  // 전체 원본 JSON 중 아직 미로드된 영문명 검색 후보
+  const unloadedSearchHits = useMemo(() => {
+    if (onlyFavorites || !searchTerm.trim()) return [];
+    return pokemonFacade.searchUnloadedPokemon(rule, searchTerm);
+  }, [rule, searchTerm, onlyFavorites, stats.length]);
+
   const pokemonByLowerName = useMemo(() => {
-    const map = new Map<string, PokemonStat>();
+    const lookup: Record<string, PokemonStat> = {};
     for (const p of stats) {
-      map.set(p.name.toLowerCase(), p);
+      lookup[p.name.toLowerCase()] = p;
     }
-    return map;
+    return lookup;
   }, [stats]);
 
   const selectedPokemon = useMemo(() => {
@@ -324,9 +400,9 @@ function App() {
 
       <div className="page-container">
         {/* [Abstract Factory] 룰별 상단 DB 헤더 */}
-        {ruleBanner.render(stats[0]?.seasonLabel)}
+        {ruleBanner.render(seasonLabel)}
 
-        {/* 상단 컨트롤 툴바 (뷰 전환 + 정렬 Strategy + 즐겨찾기 + 검색) */}
+        {/* 상단 컨트롤 툴바 */}
         <div className="toolbar">
           <div className="btn-group">
             <button
@@ -378,7 +454,7 @@ function App() {
               <Search size={14} color="#64748b" />
               <input
                 type="text"
-                placeholder="포켓몬 검색..."
+                placeholder="포켓몬 검색(한/영)..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
               />
@@ -389,12 +465,10 @@ function App() {
         {/* 메인 콘텐츠 */}
         {loading ? (
           <div className="state-box">
-            Pokémon Champions Regulation M-C 실측 데이터와 한글 번역을 불러오는 중입니다...
+            Pokémon Champions Regulation M-C 전체 통계를 불러오고 상위 30마리를 변환 중입니다...
           </div>
         ) : errorMsg ? (
           <div className="state-box state-box--error">오류 발생: {errorMsg}</div>
-        ) : displayedStats.length === 0 ? (
-          <div className="state-box">조건에 맞는 포켓몬이 없습니다.</div>
         ) : viewMode === 'chart' ? (
           <div className="chart-view-wrap">
             <div className="chart-subbar">
@@ -410,102 +484,164 @@ function App() {
               >
                 기대 승률(GXE) 차트
               </button>
+              <span className="chart-hint">
+                가독성을 위해 현재 정렬 기준 상위 25마리를 표시합니다.
+              </span>
             </div>
-            {chartCreator.renderWidget(displayedStats)}
+            {displayedStats.length > 0 ? (
+              chartCreator.renderWidget(displayedStats.slice(0, 25))
+            ) : (
+              <div className="state-box">차트에 표시할 포켓몬이 없습니다.</div>
+            )}
           </div>
         ) : (
           <div className="db-workspace">
-            {/* 좌측 패널: 고밀도 랭킹 리스트 */}
+            {/* 좌측 패널: 전체 사용률 지연 로딩 랭킹 리스트 */}
             <aside className="db-panel ranking-panel">
               <div className="db-panel-header">
-                <h3>사용률 랭킹 TOP {displayedStats.length}</h3>
+                <h3>
+                  사용률 랭킹 ({stats.length} / 전체 {totalCount})
+                </h3>
                 <span className="db-panel-sub">클릭하여 상세 보기</span>
               </div>
 
-              <ul className="ranking-list">
-                {displayedStats.map((pokemon) => {
-                  const isSelected = selectedPokemon?.name === pokemon.name;
-                  const isFav = appState.favoriteIds.includes(pokemon.id);
-                  const usageBarWidth = Math.max(
-                    4,
-                    Math.min(100, (pokemon.usageRate / maxUsageInList) * 100)
-                  );
+              {displayedStats.length === 0 ? (
+                <div className="ranking-empty">
+                  현재 로드된 목록에 일치하는 포켓몬이 없습니다.
+                </div>
+              ) : (
+                <ul className="ranking-list">
+                  {displayedStats.map((pokemon) => {
+                    const isSelected = selectedPokemon?.name === pokemon.name;
+                    const isFav = appState.favoriteIds.includes(pokemon.id);
+                    const usageBarWidth = Math.max(
+                      4,
+                      Math.min(100, (pokemon.usageRate / maxUsageInList) * 100)
+                    );
 
-                  return (
-                    <li
-                      key={pokemon.name}
-                      className={`ranking-row ${isSelected ? 'ranking-row--selected' : ''}`}
-                      onClick={() => setSelectedName(pokemon.name)}
-                    >
-                      <div className="ranking-row-rank">
-                        {rankBadge.render(pokemon.rank)}
-                      </div>
-
-                      <img
-                        className="ranking-sprite"
-                        src={pokemon.spriteUrl}
-                        alt={pokemon.koreanName}
-                        loading="lazy"
-                      />
-
-                      <div className="ranking-info">
-                        <div className="ranking-name-line">
-                          <span className="ranking-ko-name">{pokemon.koreanName}</span>
-                          <span className="ranking-usage-text">
-                            {pokemon.usageRate.toFixed(2)}%
-                          </span>
-                        </div>
-
-                        <div className="ranking-sub-line">
-                          <div className="mini-type-list">
-                            {pokemon.types.map((t) => {
-                              const style = TYPE_STYLE[t] ?? {
-                                label: t,
-                                bg: '#64748b',
-                              };
-                              return (
-                                <span
-                                  key={t}
-                                  className="mini-type-badge"
-                                  style={{ backgroundColor: style.bg }}
-                                >
-                                  {style.label}
-                                </span>
-                              );
-                            })}
-                          </div>
-                          <div className="ranking-mini-bar">
-                            <div
-                              className="ranking-mini-bar-fill"
-                              style={{ width: `${usageBarWidth}%` }}
-                            />
-                          </div>
-                        </div>
-                      </div>
-
-                      <button
-                        className="fav-icon-btn"
-                        aria-label="즐겨찾기 토글"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          pokemonFacade.toggleFavorite(pokemon.id);
-                        }}
+                    return (
+                      <li
+                        key={pokemon.name}
+                        className={`ranking-row ${isSelected ? 'ranking-row--selected' : ''}`}
+                        onClick={() => setSelectedName(pokemon.name)}
                       >
-                        <Star
-                          size={16}
-                          fill={isFav ? '#facc15' : 'none'}
-                          color={isFav ? '#eab308' : '#cbd5e1'}
+                        <div className="ranking-row-rank">
+                          {rankBadge.render(pokemon.rank)}
+                        </div>
+
+                        <img
+                          className="ranking-sprite"
+                          src={pokemon.spriteUrl}
+                          alt={pokemon.koreanName}
+                          loading="lazy"
                         />
+
+                        <div className="ranking-info">
+                          <div className="ranking-name-line">
+                            <span className="ranking-ko-name">
+                              {pokemon.koreanName}
+                            </span>
+                            <span className="ranking-usage-text">
+                              {pokemon.usageRate.toFixed(2)}%
+                            </span>
+                          </div>
+
+                          <div className="ranking-sub-line">
+                            <div className="mini-type-list">
+                              {pokemon.types.map((t) => {
+                                const style = TYPE_STYLE[t] ?? {
+                                  label: t,
+                                  bg: '#64748b',
+                                };
+                                return (
+                                  <span
+                                    key={t}
+                                    className="mini-type-badge"
+                                    style={{ backgroundColor: style.bg }}
+                                  >
+                                    {style.label}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                            <div className="ranking-mini-bar">
+                              <div
+                                className="ranking-mini-bar-fill"
+                                style={{ width: `${usageBarWidth}%` }}
+                              />
+                            </div>
+                          </div>
+                        </div>
+
+                        <button
+                          className="fav-icon-btn"
+                          aria-label="즐겨찾기 토글"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            pokemonFacade.toggleFavorite(pokemon.id);
+                          }}
+                        >
+                          <Star
+                            size={16}
+                            fill={isFav ? '#facc15' : 'none'}
+                            color={isFav ? '#eab308' : '#cbd5e1'}
+                          />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+
+              {/* 미로드 전체 DB 영문 검색 결과 즉시 불러오기 */}
+              {unloadedSearchHits.length > 0 && (
+                <div className="unloaded-search-box">
+                  <div className="unloaded-search-title">
+                    전체 순위에서 발견된 미로드 포켓몬 (클릭해 불러오기)
+                  </div>
+                  <div className="unloaded-hit-list">
+                    {unloadedSearchHits.map((hit) => (
+                      <button
+                        key={hit.smogonName}
+                        className="unloaded-hit-btn"
+                        disabled={loadingTargetName === hit.smogonName}
+                        onClick={() => handleLoadSinglePokemon(hit.smogonName)}
+                      >
+                        <span>
+                          #{hit.rank} {hit.smogonName}
+                        </span>
+                        <span>{hit.usageRate.toFixed(2)}%</span>
                       </button>
-                    </li>
-                  );
-                })}
-              </ul>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* 30마리 더 보기 버튼 (Proxy 지연 로딩) */}
+              {hasMore && !onlyFavorites && (
+                <div className="ranking-footer">
+                  <button
+                    className="btn btn-load-more"
+                    onClick={handleLoadMore}
+                    disabled={loadingMore}
+                  >
+                    {loadingMore
+                      ? '추가 30마리 불러오는 중...'
+                      : `30마리 더 보기 (현재 ${stats.length} / 전체 ${totalCount})`}
+                  </button>
+                </div>
+              )}
             </aside>
 
             {/* 우측 패널: 선택된 포켓몬 상세 DB */}
             {selectedPokemon && (
               <main className="detail-column">
+                {loadingTargetName && (
+                  <div className="detail-loading-banner">
+                    '{loadingTargetName}'의 상세 통계와 한글 데이터를 불러오는 중입니다...
+                  </div>
+                )}
+
                 <section className="db-panel detail-hero">
                   <div className="detail-hero-top">
                     <div className="detail-identity">
@@ -637,20 +773,15 @@ function App() {
                     selectedPokemon.topTeammates,
                     {
                       resolveLabel: (mateName) => {
-                        const found = pokemonByLowerName.get(
-                          mateName.toLowerCase()
-                        );
+                        const found =
+                          pokemonByLowerName[mateName.toLowerCase()];
                         return found
                           ? `${found.koreanName} (#${found.rank})`
-                          : mateName;
+                          : `${mateName} (불러오기)`;
                       },
-                      isClickable: (mateName) =>
-                        pokemonByLowerName.has(mateName.toLowerCase()),
+                      isClickable: () => true,
                       onSelectItem: (mateName) => {
-                        const found = pokemonByLowerName.get(
-                          mateName.toLowerCase()
-                        );
-                        if (found) setSelectedName(found.name);
+                        void handleLoadSinglePokemon(mateName);
                       },
                     }
                   )}
@@ -669,7 +800,7 @@ function App() {
           <div className="pattern-tags">
             <span className="pattern-tag">Singleton · Firebase Auth</span>
             <span className="pattern-tag">Adapter · Smogon+PokéAPI+한글화</span>
-            <span className="pattern-tag">Proxy · 5분 캐싱</span>
+            <span className="pattern-tag">Proxy · 캐싱 + 30마리 지연 로딩</span>
             <span className="pattern-tag">Facade · 단일 서비스 창구</span>
             <span className="pattern-tag">Strategy · 정렬 전략</span>
             <span className="pattern-tag">Observer · 인증/북마크 구독</span>
