@@ -9,8 +9,33 @@ import type {
 import { KoreanTranslator } from '../adapter/KoreanTranslator';
 import { PokemonDataAdapter } from '../adapter/PokemonDataAdapter';
 
+export interface PokemonStatsPageResult {
+  items: PokemonStat[];
+  totalCount: number;
+  hasMore: boolean;
+  seasonLabel: string;
+}
+
+export interface RawSearchHit {
+  smogonName: string;
+  rank: number;
+  usageRate: number;
+}
+
 export interface IPokemonDataService {
-  getPokemonStats(rule: BattleRule): Promise<PokemonStat[]>;
+  getInitialPage(rule: BattleRule, pageSize?: number): Promise<PokemonStatsPageResult>;
+  loadMore(rule: BattleRule, pageSize?: number): Promise<PokemonStatsPageResult>;
+  loadSingleByName(
+    rule: BattleRule,
+    smogonName: string
+  ): Promise<PokemonStatsPageResult & { target: PokemonStat | null }>;
+  searchRawByKeyword(rule: BattleRule, keyword: string): RawSearchHit[];
+}
+
+interface RankedRawEntry {
+  smogonName: string;
+  battleRaw: SmogonPokemonRawEntry;
+  rank: number;
 }
 
 interface FetchedPokemonBundle {
@@ -18,7 +43,15 @@ interface FetchedPokemonBundle {
   battleRaw: SmogonPokemonRawEntry;
   pokeRaw: PokeApiRawResponse;
   speciesRaw: PokeApiSpeciesResponse | null;
-  index: number;
+  rank: number;
+}
+
+interface RuleCacheState {
+  timestamp: number;
+  seasonLabel: string;
+  rankedRaw: RankedRawEntry[];
+  nextCursor: number;
+  loadedByLowerName: Record<string, PokemonStat>;
 }
 
 const POKEAPI_SLUG_OVERRIDES: Record<string, string> = {
@@ -58,9 +91,10 @@ const POKEAPI_SLUG_OVERRIDES: Record<string, string> = {
   morpeko: 'morpeko-full-belly',
 };
 
-const TOP_LIMIT = 30;
+const DEFAULT_PAGE_SIZE = 30;
+const POKEAPI_CONCURRENCY = 8;
 
-class RealPokemonDataService implements IPokemonDataService {
+class RealPokemonDataService {
   private toPokeApiSlug(smogonName: string): string {
     const normalized = smogonName
       .toLowerCase()
@@ -121,14 +155,13 @@ class RealPokemonDataService implements IPokemonDataService {
         const matched = files.filter((file) => regex.test(file));
         if (matched.length === 0) continue;
 
-        const byRating = new Map<number, string>();
-        matched.forEach((f) => byRating.set(this.extractRating(f), f));
+        const byRating: Record<number, string> = {};
+        matched.forEach((f) => {
+          byRating[this.extractRating(f)] = f;
+        });
 
         const preferred =
-          byRating.get(1500) ??
-          byRating.get(1630) ??
-          byRating.get(0) ??
-          matched[0];
+          byRating[1500] ?? byRating[1630] ?? byRating[0] ?? matched[0];
 
         const formatName = preferred.replace(/\.json$/, '');
         return {
@@ -165,9 +198,12 @@ class RealPokemonDataService implements IPokemonDataService {
     return null;
   }
 
-  public async getPokemonStats(rule: BattleRule): Promise<PokemonStat[]> {
+  // 전체 원본 통계 JSON을 1회만 수신해 순위순 배열로 반환
+  public async fetchFullDataset(
+    rule: BattleRule
+  ): Promise<{ rankedRaw: RankedRawEntry[]; seasonLabel: string }> {
     const { url, seasonLabel } = await this.discoverChampionsRegMCFile(rule);
-    console.log(`[RealService] Champions Reg M-C API 호출: ${url}`);
+    console.log(`[RealService] Champions Reg M-C 전체 JSON 수신: ${url}`);
 
     const chaosRes = await fetch(url);
     if (!chaosRes.ok) {
@@ -175,35 +211,49 @@ class RealPokemonDataService implements IPokemonDataService {
     }
     const chaosJson: SmogonChaosRawResponse = await chaosRes.json();
 
-    const topEntries = Object.entries(chaosJson.data)
+    const rankedRaw: RankedRawEntry[] = Object.entries(chaosJson.data)
       .filter(([, entry]) => entry.usage > 0)
       .sort((a, b) => b[1].usage - a[1].usage)
-      .slice(0, TOP_LIMIT);
+      .map(([smogonName, battleRaw], idx) => ({
+        smogonName,
+        battleRaw,
+        rank: idx + 1,
+      }));
+
+    return { rankedRaw, seasonLabel };
+  }
+
+  // 요청된 일부 슬라이스만 PokéAPI + 한글 번역으로 변환 (동시성 제한 적용)
+  public async hydrateEntries(
+    entries: RankedRawEntry[],
+    seasonLabel: string
+  ): Promise<PokemonStat[]> {
+    if (entries.length === 0) return [];
 
     const moveKeys: string[] = [];
     const itemKeys: string[] = [];
     const abilityKeys: string[] = [];
 
-    for (const [, entry] of topEntries) {
-      if (entry.Moves) {
+    for (const { battleRaw } of entries) {
+      if (battleRaw.Moves) {
         moveKeys.push(
-          ...Object.entries(entry.Moves)
+          ...Object.entries(battleRaw.Moves)
             .sort((a, b) => b[1] - a[1])
             .slice(0, 10)
             .map(([k]) => k)
         );
       }
-      if (entry.Items) {
+      if (battleRaw.Items) {
         itemKeys.push(
-          ...Object.entries(entry.Items)
+          ...Object.entries(battleRaw.Items)
             .sort((a, b) => b[1] - a[1])
             .slice(0, 6)
             .map(([k]) => k)
         );
       }
-      if (entry.Abilities) {
+      if (battleRaw.Abilities) {
         abilityKeys.push(
-          ...Object.entries(entry.Abilities)
+          ...Object.entries(battleRaw.Abilities)
             .sort((a, b) => b[1] - a[1])
             .slice(0, 4)
             .map(([k]) => k)
@@ -211,45 +261,54 @@ class RealPokemonDataService implements IPokemonDataService {
       }
     }
 
-    const [, pokeResults] = await Promise.all([
+    const bundles: (FetchedPokemonBundle | null)[] = new Array(
+      entries.length
+    ).fill(null);
+    let cursor = 0;
+
+    const worker = async () => {
+      while (cursor < entries.length) {
+        const idx = cursor++;
+        const { smogonName, battleRaw, rank } = entries[idx];
+        try {
+          const pokeRaw = await this.fetchPokeApiWithFallback(smogonName);
+          if (!pokeRaw) continue;
+
+          let speciesRaw: PokeApiSpeciesResponse | null = null;
+          if (pokeRaw.species?.url) {
+            const spRes = await fetch(pokeRaw.species.url);
+            if (spRes.ok) {
+              speciesRaw = (await spRes.json()) as PokeApiSpeciesResponse;
+            }
+          }
+
+          bundles[idx] = { smogonName, battleRaw, pokeRaw, speciesRaw, rank };
+        } catch {
+          bundles[idx] = null;
+        }
+      }
+    };
+
+    await Promise.all([
       KoreanTranslator.preload({
         moves: moveKeys,
         items: itemKeys,
         abilities: abilityKeys,
       }),
       Promise.all(
-        topEntries.map(
-          async (
-            [smogonName, battleRaw],
-            index
-          ): Promise<FetchedPokemonBundle | null> => {
-            try {
-              const pokeRaw = await this.fetchPokeApiWithFallback(smogonName);
-              if (!pokeRaw) return null;
-
-              let speciesRaw: PokeApiSpeciesResponse | null = null;
-              if (pokeRaw.species?.url) {
-                const spRes = await fetch(pokeRaw.species.url);
-                if (spRes.ok) {
-                  speciesRaw = await spRes.json();
-                }
-              }
-
-              return { smogonName, battleRaw, pokeRaw, speciesRaw, index };
-            } catch {
-              return null;
-            }
-          }
+        Array.from(
+          { length: Math.min(POKEAPI_CONCURRENCY, entries.length) },
+          () => worker()
         )
       ),
     ]);
 
-    return pokeResults
+    return bundles
       .filter((item): item is FetchedPokemonBundle => item !== null)
-      .map(({ smogonName, battleRaw, pokeRaw, speciesRaw, index }) =>
+      .map(({ smogonName, battleRaw, pokeRaw, speciesRaw, rank }) =>
         PokemonDataAdapter.toPokemonStat({
           smogonName,
-          rank: index + 1,
+          rank,
           seasonLabel,
           battleRaw,
           pokeRaw,
@@ -259,31 +318,170 @@ class RealPokemonDataService implements IPokemonDataService {
   }
 }
 
+// ★ Caching + Virtual Proxy (지연 로딩): 전체 JSON은 캐싱하고 30마리씩 점진적 변환
 export class PokemonApiProxy implements IPokemonDataService {
   private readonly realService: RealPokemonDataService;
-  private readonly cache: Map<
-    BattleRule,
-    { data: PokemonStat[]; timestamp: number }
-  >;
+  private readonly ruleCache: Partial<Record<BattleRule, RuleCacheState>> = {};
   private readonly CACHE_TTL_MS = 5 * 60 * 1000;
 
   constructor() {
     this.realService = new RealPokemonDataService();
-    this.cache = new Map();
   }
 
-  public async getPokemonStats(rule: BattleRule): Promise<PokemonStat[]> {
-    const cached = this.cache.get(rule);
+  private buildPageResult(state: RuleCacheState): PokemonStatsPageResult {
+    const items = Object.values(state.loadedByLowerName).sort(
+      (a, b) => a.rank - b.rank
+    );
+    return {
+      items,
+      totalCount: state.rankedRaw.length,
+      hasMore: state.nextCursor < state.rankedRaw.length,
+      seasonLabel: state.seasonLabel,
+    };
+  }
+
+  private async ensureRuleCache(rule: BattleRule): Promise<RuleCacheState> {
+    const existing = this.ruleCache[rule];
     const now = Date.now();
 
-    if (cached && now - cached.timestamp < this.CACHE_TTL_MS) {
-      console.log(`[Proxy] 캐시 적중(Cache Hit)! API 재호출 생략 (룰: ${rule})`);
-      return cached.data;
+    if (existing && now - existing.timestamp < this.CACHE_TTL_MS) {
+      return existing;
     }
 
-    console.log(`[Proxy] 캐시 없음(Cache Miss). Champions Reg M-C 요청 위임`);
-    const freshData = await this.realService.getPokemonStats(rule);
-    this.cache.set(rule, { data: freshData, timestamp: now });
-    return freshData;
+    const { rankedRaw, seasonLabel } =
+      await this.realService.fetchFullDataset(rule);
+    const created: RuleCacheState = {
+      timestamp: now,
+      seasonLabel,
+      rankedRaw,
+      nextCursor: 0,
+      loadedByLowerName: {},
+    };
+    this.ruleCache[rule] = created;
+    return created;
+  }
+
+  public async getInitialPage(
+    rule: BattleRule,
+    pageSize = DEFAULT_PAGE_SIZE
+  ): Promise<PokemonStatsPageResult> {
+    const existing = this.ruleCache[rule];
+    const now = Date.now();
+
+    if (
+      existing &&
+      now - existing.timestamp < this.CACHE_TTL_MS &&
+      existing.nextCursor > 0
+    ) {
+      console.log(
+        `[Proxy] 캐시 적중(Cache Hit)! 기존 로드 ${Object.keys(existing.loadedByLowerName).length}마리 즉시 반환 (룰: ${rule})`
+      );
+      return this.buildPageResult(existing);
+    }
+
+    console.log(
+      `[Proxy] 캐시 없음(Cache Miss). 전체 JSON 로드 후 상위 ${pageSize}마리 지연 변환 (룰: ${rule})`
+    );
+    const state = await this.ensureRuleCache(rule);
+    return this.loadNextSlice(state, pageSize);
+  }
+
+  public async loadMore(
+    rule: BattleRule,
+    pageSize = DEFAULT_PAGE_SIZE
+  ): Promise<PokemonStatsPageResult> {
+    const state = await this.ensureRuleCache(rule);
+    if (state.nextCursor >= state.rankedRaw.length) {
+      return this.buildPageResult(state);
+    }
+
+    const startRank = state.nextCursor + 1;
+    const endRank = Math.min(state.nextCursor + pageSize, state.rankedRaw.length);
+    console.log(
+      `[Proxy] 지연 로딩(Lazy Load): ${startRank}~${endRank}위 추가 변환 (전체 ${state.rankedRaw.length}마리)`
+    );
+    return this.loadNextSlice(state, pageSize);
+  }
+
+  private async loadNextSlice(
+    state: RuleCacheState,
+    pageSize: number
+  ): Promise<PokemonStatsPageResult> {
+    const slice = state.rankedRaw.slice(
+      state.nextCursor,
+      state.nextCursor + pageSize
+    );
+    state.nextCursor += slice.length;
+
+    const unloaded = slice.filter(
+      (entry) => !state.loadedByLowerName[entry.smogonName.toLowerCase()]
+    );
+    const hydrated = await this.realService.hydrateEntries(
+      unloaded,
+      state.seasonLabel
+    );
+
+    for (const stat of hydrated) {
+      state.loadedByLowerName[stat.name.toLowerCase()] = stat;
+    }
+
+    return this.buildPageResult(state);
+  }
+
+  // 파트너 클릭 또는 전체 검색 시 미로드 포켓몬 1마리만 즉시 온디맨드 로드
+  public async loadSingleByName(
+    rule: BattleRule,
+    smogonName: string
+  ): Promise<PokemonStatsPageResult & { target: PokemonStat | null }> {
+    const state = await this.ensureRuleCache(rule);
+    const lower = smogonName.toLowerCase();
+    const cachedTarget = state.loadedByLowerName[lower];
+
+    if (cachedTarget) {
+      return { ...this.buildPageResult(state), target: cachedTarget };
+    }
+
+    const rawEntry = state.rankedRaw.find(
+      (entry) => entry.smogonName.toLowerCase() === lower
+    );
+    if (!rawEntry) {
+      return { ...this.buildPageResult(state), target: null };
+    }
+
+    console.log(
+      `[Proxy] 온디맨드 단건 로딩: #${rawEntry.rank} ${rawEntry.smogonName}`
+    );
+    const [hydrated] = await this.realService.hydrateEntries(
+      [rawEntry],
+      state.seasonLabel
+    );
+    if (hydrated) {
+      state.loadedByLowerName[hydrated.name.toLowerCase()] = hydrated;
+    }
+
+    return {
+      ...this.buildPageResult(state),
+      target: hydrated ?? null,
+    };
+  }
+
+  // 아직 화면에 로드되지 않은 전체 순위 중 영문명 일치 후보 탐색
+  public searchRawByKeyword(rule: BattleRule, keyword: string): RawSearchHit[] {
+    const state = this.ruleCache[rule];
+    const trimmed = keyword.trim().toLowerCase();
+    if (!state || trimmed.length < 2) return [];
+
+    return state.rankedRaw
+      .filter(
+        (entry) =>
+          !state.loadedByLowerName[entry.smogonName.toLowerCase()] &&
+          entry.smogonName.toLowerCase().includes(trimmed)
+      )
+      .slice(0, 8)
+      .map((entry) => ({
+        smogonName: entry.smogonName,
+        rank: entry.rank,
+        usageRate: Number((entry.battleRaw.usage * 100).toFixed(2)),
+      }));
   }
 }
