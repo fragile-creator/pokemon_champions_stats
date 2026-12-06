@@ -1,8 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
-  BarChart3,
-  Database,
-  Layers,
   LogIn,
   LogOut,
   Search,
@@ -22,10 +19,7 @@ import {
   MovesWidgetCreator,
   NaturesWidgetCreator,
   TeammatesWidgetCreator,
-  UsageChartCreator,
-  WinRateChartCreator,
   type DetailStatWidgetCreator,
-  type StatChartCreator,
 } from './patterns/factory-method/StatChartFactory';
 import type { AppState } from './patterns/observer/AppStateSubject';
 
@@ -74,8 +68,6 @@ function getBaseStatColor(value: number): string {
 function App() {
   const [rule, setRule] = useState<BattleRule>('single');
   const [sortType, setSortType] = useState<SortType>('usage');
-  const [viewMode, setViewMode] = useState<'db' | 'chart'>('db');
-  const [chartType, setChartType] = useState<'usage' | 'win'>('usage');
   const [searchTerm, setSearchTerm] = useState('');
   const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [selectedName, setSelectedName] = useState<string | null>(null);
@@ -210,15 +202,7 @@ function App() {
     [ruleUIFactory]
   );
 
-  // [Factory Method] 전체 차트 생성기 & 상세 DB 위젯 5종 생성기
-  const chartCreator: StatChartCreator = useMemo(
-    () =>
-      chartType === 'usage'
-        ? new UsageChartCreator()
-        : new WinRateChartCreator(),
-    [chartType]
-  );
-
+  // [Factory Method] 상세 DB 위젯 5종 생성기
   const detailCreators = useMemo<
     Record<
       'moves' | 'items' | 'abilities' | 'natures' | 'teammates',
@@ -402,23 +386,8 @@ function App() {
         {/* [Abstract Factory] 룰별 상단 DB 헤더 */}
         {ruleBanner.render(seasonLabel)}
 
-        {/* 상단 컨트롤 툴바 */}
+        {/* 상단 컨트롤 툴바 (정렬 Strategy + 북마크 + 검색) */}
         <div className="toolbar">
-          <div className="btn-group">
-            <button
-              className={`btn btn-sm ${viewMode === 'db' ? 'btn-active' : ''}`}
-              onClick={() => setViewMode('db')}
-            >
-              <Database size={14} /> 랭킹 · 상세 DB
-            </button>
-            <button
-              className={`btn btn-sm ${viewMode === 'chart' ? 'btn-active' : ''}`}
-              onClick={() => setViewMode('chart')}
-            >
-              <BarChart3 size={14} /> 전체 비교 차트
-            </button>
-          </div>
-
           <div className="btn-group">
             <button
               className={`btn btn-sm ${sortType === 'usage' ? 'btn-active' : ''}`}
@@ -449,51 +418,26 @@ function App() {
               />
               북마크 ({appState.favoriteIds.length})
             </button>
+          </div>
 
-            <div className="search-box">
-              <Search size={14} color="#64748b" />
-              <input
-                type="text"
-                placeholder="포켓몬 검색(한/영)..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-              />
-            </div>
+          <div className="search-box">
+            <Search size={14} color="#64748b" />
+            <input
+              type="text"
+              placeholder="포켓몬 검색(한/영)..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+            />
           </div>
         </div>
 
-        {/* 메인 콘텐츠 */}
+        {/* 메인 콘텐츠 (랭킹 리스트 + 상세 DB) */}
         {loading ? (
           <div className="state-box">
             Pokémon Champions Regulation M-C 전체 통계를 불러오고 상위 30마리를 변환 중입니다...
           </div>
         ) : errorMsg ? (
           <div className="state-box state-box--error">오류 발생: {errorMsg}</div>
-        ) : viewMode === 'chart' ? (
-          <div className="chart-view-wrap">
-            <div className="chart-subbar">
-              <button
-                className={`btn btn-sm ${chartType === 'usage' ? 'btn-active' : ''}`}
-                onClick={() => setChartType('usage')}
-              >
-                사용률 차트
-              </button>
-              <button
-                className={`btn btn-sm ${chartType === 'win' ? 'btn-active' : ''}`}
-                onClick={() => setChartType('win')}
-              >
-                기대 승률(GXE) 차트
-              </button>
-              <span className="chart-hint">
-                가독성을 위해 현재 정렬 기준 상위 25마리를 표시합니다.
-              </span>
-            </div>
-            {displayedStats.length > 0 ? (
-              chartCreator.renderWidget(displayedStats.slice(0, 25))
-            ) : (
-              <div className="state-box">차트에 표시할 포켓몬이 없습니다.</div>
-            )}
-          </div>
         ) : (
           <div className="db-workspace">
             {/* 좌측 패널: 전체 사용률 지연 로딩 랭킹 리스트 */}
@@ -791,22 +735,20 @@ function App() {
           </div>
         )}
 
-        {/* 적용된 디자인 패턴 8종 요약 바 */}
-        <footer className="pattern-footer">
-          <div className="pattern-footer-title">
-            <Layers size={15} color="#2563eb" />
-            <span>적용된 소프트웨어 디자인 패턴 8종</span>
-          </div>
-          <div className="pattern-tags">
-            <span className="pattern-tag">Singleton · Firebase Auth</span>
-            <span className="pattern-tag">Adapter · Smogon+PokéAPI+한글화</span>
-            <span className="pattern-tag">Proxy · 캐싱 + 30마리 지연 로딩</span>
-            <span className="pattern-tag">Facade · 단일 서비스 창구</span>
-            <span className="pattern-tag">Strategy · 정렬 전략</span>
-            <span className="pattern-tag">Observer · 인증/북마크 구독</span>
-            <span className="pattern-tag">Factory Method · 상세위젯/차트</span>
-            <span className="pattern-tag">Abstract Factory · 룰별 UI 세트</span>
-          </div>
+        {/* 포켓몬 IP 저작권 및 비공식 팬 프로젝트 고지 푸터 */}
+        <footer className="copyright-footer">
+          <p className="copyright-main">
+            ©Pokémon. ©Nintendo/Creatures Inc./GAME FREAK inc.
+          </p>
+          <p className="copyright-sub">
+            포켓몬스터, 포켓몬, Pokémon 및 관련 캐릭터 명칭과 이미지는 Nintendo,
+            Creatures Inc., GAME FREAK inc. 및 The Pokémon Company의 등록 상표 및
+            저작물입니다.
+          </p>
+          <p className="copyright-sub">
+            본 사이트는 비공식 팬 통계 데이터베이스이며 공식 저작권사와 직접적인
+            관련이 없습니다. · Data powered by Smogon Stats &amp; PokéAPI
+          </p>
         </footer>
       </div>
     </div>
