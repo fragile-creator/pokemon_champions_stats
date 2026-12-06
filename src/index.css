@@ -923,3 +923,24 @@ body {
   color: #64748b;
   align-self: center;
 }
+
+/* 포켓몬 IP 저작권 고지 푸터 */
+.copyright-footer {
+  margin-top: 28px;
+  padding: 16px 20px;
+  border-top: 1px solid #cbd5e1;
+  text-align: center;
+  color: #64748b;
+  font-size: 0.76rem;
+  line-height: 1.6;
+}
+
+.copyright-main {
+  margin: 0 0 4px;
+  font-weight: 700;
+  color: #475569;
+}
+
+.copyright-sub {
+  margin: 0;
+}
