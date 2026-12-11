@@ -42,6 +42,21 @@ export class PokemonDataAdapter {
     return Object.values(record).reduce((acc, v) => acc + Math.max(0, v), 0);
   }
 
+  // 메가진화·리전폼·폼체인지의 내부 ID(10001+) 대신 원본 전국 도감 번호 추출
+  private static extractNationalDexId(
+    pokeRaw: PokeApiRawResponse,
+    speciesRaw: PokeApiSpeciesResponse | null
+  ): number {
+    if (speciesRaw?.id) {
+      return speciesRaw.id;
+    }
+    const urlMatch = pokeRaw.species?.url?.match(/\/pokemon-species\/(\d+)\/?$/);
+    if (urlMatch) {
+      return Number(urlMatch[1]);
+    }
+    return pokeRaw.id;
+  }
+
   private static toTranslatedTopEntries(
     kind: 'move' | 'item' | 'ability',
     record: Record<string, number> | undefined,
@@ -174,7 +189,7 @@ export class PokemonDataAdapter {
           : 50.0;
 
     return {
-      id: pokeRaw.id,
+      id: this.extractNationalDexId(pokeRaw, speciesRaw),
       name: smogonName,
       koreanName,
       types: pokeRaw.types.map((t) => t.type.name),
