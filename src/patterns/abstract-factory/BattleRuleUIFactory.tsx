@@ -30,7 +30,7 @@ class SingleRuleBanner implements IRuleBanner {
           <h2>포켓몬 챔피언스 싱글 배틀 랭킹 (BSS)</h2>
         </div>
         <div className="rule-banner-meta">
-          {seasonLabel ?? 'Pokémon Champions · Regulation M-C'}
+          {seasonLabel ?? 'Pokémon Champions · 2026년 9월 9일(수)~2026년 12월 2일(수)'}
         </div>
       </div>
     );
@@ -64,8 +64,8 @@ class DoubleRuleBanner implements IRuleBanner {
           <span className="rule-pill rule-pill--double">DOUBLE · 4vs4</span>
           <h2>포켓몬 챔피언스 더블 배틀 랭킹 (VGC)</h2>
         </div>
-        <div className="rule-banner-meta">
-          {seasonLabel ?? 'Pokémon Champions · Regulation M-C'}
+       <div className="rule-banner-meta">
+          {seasonLabel ?? 'Pokémon Champions · 2026년 9월 9일(수)~2026년 12월 2일(수)'}
         </div>
       </div>
     );

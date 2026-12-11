@@ -162,11 +162,10 @@ class RealPokemonDataService {
 
         const preferred =
           byRating[1500] ?? byRating[1630] ?? byRating[0] ?? matched[0];
-
-        const formatName = preferred.replace(/\.json$/, '');
         return {
           url: `/smogon-stats/${month}/chaos/${preferred}`,
-          seasonLabel: `Pokémon Champions · ${month} (${formatName})`,
+          seasonLabel:
+            'Pokémon Champions · 2026년 9월 9일(수)~2026년 12월 2일(수)',
         };
       }
     }
