@@ -61,6 +61,7 @@ export interface PokeApiRawResponse {
 
 // [외부 API 1-B] PokéAPI /pokemon-species/{id} 한글명 조회 응답
 export interface PokeApiSpeciesResponse {
+  id: number;
   names: {
     language: { name: string };
     name: string;
