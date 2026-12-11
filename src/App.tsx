@@ -4,7 +4,6 @@ import {
   LogOut,
   Search,
   Star,
-  Swords,
   UserPlus,
 } from 'lucide-react';
 import type { BattleRule, PokemonStat } from './models/PokemonStat';
@@ -308,7 +307,13 @@ function App() {
         <div className="navbar-inner">
           <div className="brand-group">
             <h1 className="brand-title">
-              <Swords size={20} color="#2563eb" />
+              <img
+                src="/OhSushi.png"
+                alt="PokeDB"
+                width={26}
+                height={26}
+                style={{ objectFit: 'contain' }}
+              />
               <span>PokeDB</span>
               <span className="brand-sub">Champions Reg M-C</span>
             </h1>
