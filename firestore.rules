@@ -1,0 +1,51 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /battleNotes/{noteId} {
+      // 공개 메모이거나 본인이 작성한 메모만 조회 허용
+      allow read: if resource.data.isPublic == true
+        || (request.auth != null && request.auth.uid == resource.data.ownerId);
+
+      // 로그인한 사용자가 본인 UID로 유효한 메모를 등록할 때만 허용
+      allow create: if request.auth != null
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.title is string
+        && request.resource.data.title.size() >= 2
+        && request.resource.data.title.size() <= 40
+        && request.resource.data.content is string
+        && request.resource.data.content.size() >= 5
+        && request.resource.data.content.size() <= 300
+        && request.resource.data.status in ['draft', 'confirmed']
+        && request.resource.data.isPublic is bool;
+
+      // 본인 메모만 수정 가능 + 확정(confirmed) 상태에서는 잠금 해제(draft로 변경) 외 수정 거절
+      allow update: if request.auth != null
+        && resource.data.ownerId == request.auth.uid
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.title is string
+        && request.resource.data.title.size() >= 2
+        && request.resource.data.title.size() <= 40
+        && request.resource.data.content is string
+        && request.resource.data.content.size() >= 5
+        && request.resource.data.content.size() <= 300
+        && request.resource.data.status in ['draft', 'confirmed']
+        && request.resource.data.isPublic is bool
+        && (
+          resource.data.status == 'draft'
+          || (
+            resource.data.status == 'confirmed'
+            && request.resource.data.status == 'draft'
+            && request.resource.data.title == resource.data.title
+            && request.resource.data.content == resource.data.content
+            && request.resource.data.isPublic == resource.data.isPublic
+          )
+        );
+
+      // 본인 메모이면서 작성중(draft) 상태일 때만 삭제 허용
+      allow delete: if request.auth != null
+        && resource.data.ownerId == request.auth.uid
+        && resource.data.status == 'draft';
+    }
+  }
+}
