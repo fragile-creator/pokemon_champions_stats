@@ -1,0 +1,42 @@
+name: Deploy PokeDB to JCloud
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Create .env file from Secret
+        env:
+          ENV_FILE: ${{ secrets.ENV_FILE }}
+        run: printf '%s\n' "$ENV_FILE" > .env
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Deploy dist to JCloud via SSH/SCP
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.JCLOUD_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_jcloud
+          chmod 600 ~/.ssh/id_jcloud
+
+          ssh -i ~/.ssh/id_jcloud -o StrictHostKeyChecking=no -p 11159 ubuntu@s.jedutools.io "rm -rf /var/www/pokedb/*"
+          scp -i ~/.ssh/id_jcloud -o StrictHostKeyChecking=no -P 11159 -r dist/* ubuntu@s.jedutools.io:/var/www/pokedb/
