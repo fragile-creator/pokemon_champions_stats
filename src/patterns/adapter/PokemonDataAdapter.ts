@@ -6,6 +6,7 @@ import type {
   SmogonPokemonRawEntry,
   StatEntry,
 } from '../../models/PokemonStat';
+import { PokemonStatBuilder } from '../builder/PokemonStatBuilder';
 import { KoreanTranslator } from './KoreanTranslator';
 
 const NATURE_KO_MAP: Record<string, string> = {
@@ -40,21 +41,6 @@ export class PokemonDataAdapter {
   private static sumWeights(record?: Record<string, number>): number {
     if (!record) return 0;
     return Object.values(record).reduce((acc, v) => acc + Math.max(0, v), 0);
-  }
-
-  // 메가진화·리전폼·폼체인지의 내부 ID(10001+) 대신 원본 전국 도감 번호 추출
-  private static extractNationalDexId(
-    pokeRaw: PokeApiRawResponse,
-    speciesRaw: PokeApiSpeciesResponse | null
-  ): number {
-    if (speciesRaw?.id) {
-      return speciesRaw.id;
-    }
-    const urlMatch = pokeRaw.species?.url?.match(/\/pokemon-species\/(\d+)\/?$/);
-    if (urlMatch) {
-      return Number(urlMatch[1]);
-    }
-    return pokeRaw.id;
   }
 
   private static toTranslatedTopEntries(
@@ -130,6 +116,21 @@ export class PokemonDataAdapter {
     };
   }
 
+  // 메가진화·리전폼·폼체인지의 내부 ID(10001+) 대신 원본 전국 도감 번호 추출
+  private static extractNationalDexId(
+    pokeRaw: PokeApiRawResponse,
+    speciesRaw: PokeApiSpeciesResponse | null
+  ): number {
+    if (speciesRaw?.id) {
+      return speciesRaw.id;
+    }
+    const urlMatch = pokeRaw.species?.url?.match(/\/pokemon-species\/(\d+)\/?$/);
+    if (urlMatch) {
+      return Number(urlMatch[1]);
+    }
+    return pokeRaw.id;
+  }
+
   // 메가진화 및 리전폼/로토무 폼 한글 접두·접미사 보정
   private static formatKoreanFormName(
     smogonName: string,
@@ -188,42 +189,48 @@ export class PokemonDataAdapter {
           ? vc[1]
           : 50.0;
 
-    return {
-      id: this.extractNationalDexId(pokeRaw, speciesRaw),
-      name: smogonName,
-      koreanName,
-      types: pokeRaw.types.map((t) => t.type.name),
-      spriteUrl,
-      rank,
-      usageRate: Number((battleRaw.usage * 100).toFixed(2)),
-      winRate: Number(gxeRate.toFixed(1)),
-      rawCount: battleRaw['Raw count'] ?? 0,
-      seasonLabel,
-      baseStats: this.extractBaseStats(pokeRaw),
-      topMoves: this.toTranslatedTopEntries(
-        'move',
-        battleRaw.Moves,
-        totalWeight,
-        10
-      ),
-      topItems: this.toTranslatedTopEntries(
-        'item',
-        battleRaw.Items,
-        totalWeight,
-        6
-      ),
-      topAbilities: this.toTranslatedTopEntries(
-        'ability',
-        battleRaw.Abilities,
-        totalWeight,
-        4
-      ),
-      topNatures: this.extractTopNatures(battleRaw.Spreads, totalWeight, 6),
-      topTeammates: this.extractTopTeammates(
-        battleRaw.Teammates,
-        totalWeight,
-        6
-      ),
-    };
+    return new PokemonStatBuilder()
+      .setIdentity({
+        id: this.extractNationalDexId(pokeRaw, speciesRaw),
+        name: smogonName,
+        koreanName,
+        types: pokeRaw.types.map((t) => t.type.name),
+        spriteUrl,
+      })
+      .setBattleMetrics({
+        rank,
+        usageRate: Number((battleRaw.usage * 100).toFixed(2)),
+        winRate: Number(gxeRate.toFixed(1)),
+        rawCount: battleRaw['Raw count'] ?? 0,
+        seasonLabel,
+      })
+      .setBaseStats(this.extractBaseStats(pokeRaw))
+      .setDetailEntries({
+        topMoves: this.toTranslatedTopEntries(
+          'move',
+          battleRaw.Moves,
+          totalWeight,
+          10
+        ),
+        topItems: this.toTranslatedTopEntries(
+          'item',
+          battleRaw.Items,
+          totalWeight,
+          6
+        ),
+        topAbilities: this.toTranslatedTopEntries(
+          'ability',
+          battleRaw.Abilities,
+          totalWeight,
+          4
+        ),
+        topNatures: this.extractTopNatures(battleRaw.Spreads, totalWeight, 6),
+        topTeammates: this.extractTopTeammates(
+          battleRaw.Teammates,
+          totalWeight,
+          6
+        ),
+      })
+      .build();
   }
 }
