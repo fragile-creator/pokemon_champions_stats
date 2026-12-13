@@ -21,7 +21,7 @@ import {
   type DetailStatWidgetCreator,
 } from './patterns/factory-method/StatChartFactory';
 import type { AppState } from './patterns/observer/AppStateSubject';
-import { BattleNotesPanel } from './components/BattleNotesPanel';
+import { BattleNotesPanel } from './compoments/BattleNotesPanel';
 
 const TYPE_STYLE: Record<string, { label: string; bg: string }> = {
   fire: { label: '불꽃', bg: '#ef4444' },
