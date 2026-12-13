@@ -21,6 +21,7 @@ import {
   type DetailStatWidgetCreator,
 } from './patterns/factory-method/StatChartFactory';
 import type { AppState } from './patterns/observer/AppStateSubject';
+import { BattleNotesPanel } from './compoments/BattleNotesPanel';
 
 const TYPE_STYLE: Record<string, { label: string; bg: string }> = {
   fire: { label: '불꽃', bg: '#ef4444' },
@@ -735,6 +736,13 @@ function App() {
                     }
                   )}
                 </div>
+                {/* Firebase Firestore 배틀 메모장 (CRUD + 서비스 규칙 + Security Rules) */}
+                <BattleNotesPanel
+                  pokemon={selectedPokemon}
+                  rule={rule}
+                  currentUid={appState.user?.uid ?? null}
+                  currentUserName={displayUserId}
+                />
               </main>
             )}
           </div>

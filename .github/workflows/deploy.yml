@@ -1,7 +1,10 @@
-name: Deploy PokeDB to JCloud
+name: Test, Build and Deploy PokeDB to JCloud
 
 on:
   push:
+    branches:
+      - main
+  pull_request:
     branches:
       - main
 
@@ -22,7 +25,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Run unit tests
+        run: npm test
+
       - name: Create .env file from Secret
+        if: github.event_name == 'push'
         env:
           ENV_FILE: ${{ secrets.ENV_FILE }}
         run: printf '%s\n' "$ENV_FILE" > .env
@@ -31,6 +38,7 @@ jobs:
         run: npm run build
 
       - name: Deploy dist to JCloud via SSH/SCP
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           SSH_PRIVATE_KEY: ${{ secrets.JCLOUD_SSH_KEY }}
         run: |
