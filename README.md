@@ -23,17 +23,17 @@
 
 UI 컴포넌트가 외부 API 호출, 데이터 가공, 정렬, Firebase 인증을 직접 처리하지 않도록 역할을 분리했습니다.
 
-| 패턴 (분류) | 구현 위치 | 역할 |
+| 패턴 | 구현 위치 | 역할 |
 | :--- | :--- | :--- |
-| **Singleton** (생성) | `src/patterns/singleton/FirebaseManager.ts` | Firebase 앱과 Auth 인스턴스가 중복 초기화되지 않도록 단일 인스턴스로 관리 |
-| **Factory Method** (생성) | `src/patterns/factory-method/StatChartFactory.tsx` | 기술·지닌물건·특성·성격·파트너 상세 차트 위젯 5종 생성 로직 캡슐화 |
-| **Abstract Factory** (생성) | `src/patterns/abstract-factory/BattleRuleUIFactory.tsx` | 싱글/더블 룰 선택에 따라 헤더 배너와 순위 배지 스타일을 일관되게 생성 |
-| **Builder** (생성) | `src/patterns/builder/PokemonStatBuilder.ts` | 16개 필드로 구성된 `PokemonStat` 객체를 역할별 단계로 조립하고 필수값 누락 검증 |
-| **Adapter** (구조) | `src/patterns/adapter/PokemonDataAdapter.ts` | Smogon·PokéAPI의 서로 다른 응답 형식을 내부 도메인 모델·한국어·전국 도감 번호로 변환 |
-| **Proxy** (구조) | `src/patterns/proxy/PokemonApiProxy.ts` | 원격 API 응답 메모리 캐싱 및 30마리 단위 지연 로딩 제어 |
-| **Facade** (구조) | `src/patterns/facade/PokemonServiceFacade.ts` | `App.tsx`가 인증·상태·데이터 조회·정렬을 단일 창구로 호출하도록 단순화 |
-| **Strategy** (행동) | `src/patterns/strategy/` | 사용률순·기대승률순·이름순 정렬 기준을 런타임에 교체 |
-| **Observer** (행동) | `src/patterns/observer/AppStateSubject.ts` | 로그인 상태 및 북마크 변경 시 구독 중인 UI 컴포넌트에 자동 반영 |
+| **Singleton** · 생성 | `src/patterns/singleton/FirebaseManager.ts` | Firebase 앱과 Auth 인스턴스가 중복 초기화되지 않도록 단일 인스턴스로 관리 |
+| **Factory Method** · 생성 | `src/patterns/factory-method/StatChartFactory.tsx` | 기술·지닌물건·특성·성격·파트너 상세 차트 위젯 5종 생성 로직 캡슐화 |
+| **Abstract Factory** · 생성 | `src/patterns/abstract-factory/BattleRuleUIFactory.tsx` | 싱글/더블 룰 선택에 따라 헤더 배너와 순위 배지 스타일을 일관되게 생성 |
+| **Builder** · 생성 | `src/patterns/builder/PokemonStatBuilder.ts` | 16개 필드로 구성된 `PokemonStat` 객체를 역할별 단계로 조립하고 필수값 누락 검증 |
+| **Adapter** · 구조 | `src/patterns/adapter/PokemonDataAdapter.ts` | Smogon·PokéAPI의 서로 다른 응답 형식을 내부 도메인 모델·한국어·전국 도감 번호로 변환 |
+| **Proxy** · 구조 | `src/patterns/proxy/PokemonApiProxy.ts` | 원격 API 응답 메모리 캐싱 및 30마리 단위 지연 로딩 제어 |
+| **Facade** · 구조 | `src/patterns/facade/PokemonServiceFacade.ts` | `App.tsx`가 인증·상태·데이터 조회·정렬을 단일 창구로 호출하도록 단순화 |
+| **Strategy** · 행동 | `src/patterns/strategy/` | 사용률순·기대승률순·이름순 정렬 기준을 런타임에 교체 |
+| **Observer** · 행동 | `src/patterns/observer/AppStateSubject.ts` | 로그인 상태 및 북마크 변경 시 구독 중인 UI 컴포넌트에 자동 반영 |
 
 ---
 
