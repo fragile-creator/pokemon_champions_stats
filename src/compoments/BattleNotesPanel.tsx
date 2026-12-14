@@ -5,7 +5,6 @@ import {
   Lock,
   Pencil,
   Plus,
-  ShieldAlert,
   Trash2,
   Unlock,
 } from 'lucide-react';
@@ -75,11 +74,6 @@ export function BattleNotesPanel({
 
   const myNotes = useMemo(
     () => (currentUid ? notes.filter((n) => n.ownerId === currentUid) : []),
-    [notes, currentUid]
-  );
-
-  const otherPublicNotes = useMemo(
-    () => notes.filter((n) => n.ownerId !== currentUid),
     [notes, currentUid]
   );
 
@@ -213,22 +207,6 @@ export function BattleNotesPanel({
       setFeedback({ type: 'error', text: formatFirestoreError(err) });
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  const handleRulesVerify = async (targetNoteId?: string) => {
-    setFeedback(null);
-    try {
-      await BattleNoteRepository.testUnauthorizedWrite(targetNoteId);
-      setFeedback({
-        type: 'error',
-        text: '주의: 허용되지 않아야 할 요청이 통과되었습니다. Security Rules를 확인하세요.',
-      });
-    } catch (err) {
-      setFeedback({
-        type: 'success',
-        text: `권한 차단 확인 완료 → ${formatFirestoreError(err)}`,
-      });
     }
   };
 
@@ -399,38 +377,6 @@ export function BattleNotesPanel({
             })}
           </ul>
         )}
-
-        {/* Security Rules 실제 거절 확인용 접이식 도구 (시연·보고서 캡처용) */}
-        <details className="rules-verify-box">
-          <summary>
-            <ShieldAlert size={13} /> Firebase Security Rules 권한 거절 검증 도구
-          </summary>
-          <div className="rules-verify-actions">
-            {!currentUid && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => void handleRulesVerify()}
-              >
-                비로그인 쓰기 요청 테스트 (거절 확인)
-              </button>
-            )}
-            {otherPublicNotes.length > 0 && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => void handleRulesVerify(otherPublicNotes[0].id)}
-              >
-                다른 사용자 공개 메모 수정 시도 (거절 확인)
-              </button>
-            )}
-            {currentUid && otherPublicNotes.length === 0 && (
-              <span className="notes-empty-inline">
-                다른 계정이 작성한 공개 메모가 있으면 타인 수정 거절을 바로 테스트할 수 있습니다.
-              </span>
-            )}
-          </div>
-        </details>
       </div>
     </section>
   );
